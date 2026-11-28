@@ -284,12 +284,75 @@ try {
   if (!groupPlaylistLabel) throw new Error('그룹 재생목록이 준비되지 않았습니다.');
   await admin.selectOption('.topology-config select[name=playlistId]', { label: groupPlaylistLabel });
   await admin.check('.topology-config input[name=resetEpoch]');
+  let releaseGroupSave;
+  let groupSaveIntercepted;
+  let groupSaveContinued;
+  let groupSaveWasIntercepted = false;
+  let groupSaveTimer;
+  const groupSaveGate = new Promise((resolve) => { releaseGroupSave = resolve; });
+  const groupSaveStarted = new Promise((resolve) => { groupSaveIntercepted = resolve; });
+  const groupSaveReleased = new Promise((resolve) => { groupSaveContinued = resolve; });
+  const delayedGroupSave = async (route) => {
+    if (route.request().method() !== 'PUT') { await route.continue(); return; }
+    groupSaveWasIntercepted = true;
+    groupSaveIntercepted();
+    try {
+      await groupSaveGate;
+      await route.continue();
+    } finally {
+      groupSaveContinued();
+    }
+  };
+  await admin.route('**/api/groups/*/configuration', delayedGroupSave);
   await admin.click('.topology-config button[type=submit]');
+  try {
+    await Promise.race([
+      groupSaveStarted,
+      new Promise((_, reject) => {
+        groupSaveTimer = setTimeout(() => reject(new Error('배치 저장 요청을 받지 못했습니다.')), 10_000);
+      }),
+    ]);
+    const editorLocked = await admin.locator('#view').evaluate((view) => view.inert);
+    if (!editorLocked) throw new Error('배치 저장 중 화면별 설정을 변경할 수 있어 저장 후 선택이 사라질 수 있습니다.');
+    const busyMessage = await admin.locator('#toast').textContent();
+    if (!busyMessage?.includes('처리하고 있습니다')) throw new Error('저장 중 안내가 표시되지 않았습니다.');
+  } finally {
+    clearTimeout(groupSaveTimer);
+    releaseGroupSave();
+    if (groupSaveWasIntercepted) await groupSaveReleased;
+    await admin.unroute('**/api/groups/*/configuration', delayedGroupSave);
+  }
   await admin.waitForSelector('.preview-canvas');
   await admin.waitForFunction(() => document.querySelectorAll('.preview-screen').length === 4);
+  await admin.waitForFunction(() => !document.querySelector('#view')?.inert, null, { timeout: 10_000 });
   step('관리 화면에서 4모니터·1280×720·2×2 배치 저장', {
     previewScreens: await admin.locator('.preview-screen').count(),
   });
+
+  await admin.evaluate(() => {
+    window.__verifyOriginalFetch = window.fetch;
+    window.fetch = (input, options) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (options?.method === 'PUT' && /\/api\/groups\/[^/]+\/configuration$/.test(url)) {
+        return Promise.reject(new Error('검증용 배치 저장 실패'));
+      }
+      return window.__verifyOriginalFetch(input, options);
+    };
+  });
+  try {
+    await admin.click('.topology-config button[type=submit]');
+    await admin.waitForFunction(() =>
+      document.querySelector('#toast')?.textContent?.includes('검증용 배치 저장 실패') &&
+      !document.querySelector('#view')?.inert,
+    null, { timeout: 10_000 });
+    if (await admin.locator('.topology-config button[type=submit]').isDisabled()) {
+      throw new Error('배치 저장 실패 후 저장 버튼이 비활성 상태로 남았습니다.');
+    }
+  } finally {
+    await admin.evaluate(() => { window.fetch = window.__verifyOriginalFetch; delete window.__verifyOriginalFetch; });
+  }
+  report.consoleErrors = report.consoleErrors.filter((message) => !message.includes('검증용 배치 저장 실패'));
+  step('배치 저장 실패 후 편집기 복구');
 
   const secondDevice = await admin.evaluate(async () => {
     const response = await fetch('/api/devices', {
@@ -631,6 +694,10 @@ try {
   await admin.reload();
   await admin.waitForSelector('.topology-config');
   await admin.click('.topology-config button[type=submit]');
+  await admin.waitForFunction(() => {
+    const view = document.querySelector('#view');
+    return view && !view.inert && view.querySelectorAll('.screen-assignment').length === 4;
+  }, null, { timeout: 15_000 });
   await admin.waitForFunction(({ deviceId, bindingId }) => {
     const option = [...document.querySelectorAll('.screen-assignment [data-screen-device] option')].find((item) => item.value === deviceId);
     if (!option) return false;
@@ -1047,4 +1114,5 @@ try {
   fs.writeFileSync(textPath, `${JSON.stringify(report, null, 2)}\n\n${report.serverLog}`);
   fs.rmSync(tempDir, { recursive: true, force: true });
 }
+
 

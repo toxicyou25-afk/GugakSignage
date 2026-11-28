@@ -539,6 +539,20 @@
     await renderEditor(document.querySelector('#view'), active.siteId);
   }
 
+  async function withEditorLocked(element, operation) {
+    const view = element.closest('#view');
+    if (!view || view.inert) return;
+    view.inert = true;
+    view.setAttribute('aria-busy', 'true');
+    toast('변경 사항을 처리하고 있습니다.');
+    try {
+      await operation();
+    } finally {
+      view.inert = false;
+      view.removeAttribute('aria-busy');
+    }
+  }
+
   document.addEventListener('submit', async (event) => {
     const form = event.target.closest('[data-topology-form]');
     if (!form) return;
@@ -547,7 +561,7 @@
     if (button) button.disabled = true;
     try {
       if (form.dataset.topologyForm === 'create-site') await createSite(form);
-      else if (form.dataset.topologyForm === 'configure-group') await configureGroup(form);
+      else if (form.dataset.topologyForm === 'configure-group') await withEditorLocked(form, () => configureGroup(form));
     } catch (error) {
       errorToast(error);
     } finally {
@@ -561,8 +575,8 @@
     event.preventDefault();
     try {
       const action = trigger.dataset.topologyAction;
-      if (action === 'save-screen') await saveScreen(trigger.closest('[data-display-id]'));
-      else if (action === 'publish') await publish(trigger.dataset.groupId);
+      if (action === 'save-screen') await withEditorLocked(trigger, () => saveScreen(trigger.closest('[data-display-id]')));
+      else if (action === 'publish') await withEditorLocked(trigger, () => publish(trigger.dataset.groupId));
       else if (action === 'refresh-preview') await refreshPreview(document.querySelector('#view'));
       else if (action === 'retry-monitor-inventory') await refreshNativeMonitors(document.querySelector('#view'));
       else if (action === 'reload') await render(active.siteId, document.querySelector('#view'));
@@ -599,3 +613,4 @@
 
   window.GugakTopology = { render };
 })();
+
