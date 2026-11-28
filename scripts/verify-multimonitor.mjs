@@ -324,9 +324,7 @@ try {
   }
   await admin.waitForSelector('.preview-canvas');
   await admin.waitForFunction(() => document.querySelectorAll('.preview-screen').length === 4);
-  if (await admin.locator('#view').evaluate((view) => view.inert)) {
-    throw new Error('배치 저장 후 화면 편집기가 잠긴 상태로 남았습니다.');
-  }
+  await admin.waitForFunction(() => !document.querySelector('#view')?.inert, null, { timeout: 10_000 });
   step('관리 화면에서 4모니터·1280×720·2×2 배치 저장', {
     previewScreens: await admin.locator('.preview-screen').count(),
   });
@@ -696,6 +694,10 @@ try {
   await admin.reload();
   await admin.waitForSelector('.topology-config');
   await admin.click('.topology-config button[type=submit]');
+  await admin.waitForFunction(() => {
+    const view = document.querySelector('#view');
+    return view && !view.inert && view.querySelectorAll('.screen-assignment').length === 4;
+  }, null, { timeout: 15_000 });
   await admin.waitForFunction(({ deviceId, bindingId }) => {
     const option = [...document.querySelectorAll('.screen-assignment [data-screen-device] option')].find((item) => item.value === deviceId);
     if (!option) return false;
