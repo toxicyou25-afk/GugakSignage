@@ -91,7 +91,7 @@ if (-not $exited -or $script:mockTaskkillCalls.Count -ne 1) {
     throw "A process that exits during identity recheck must succeed without a second kill."
 }
 
-# A successful tree termination can race with PID exit or reuse before recheck.
+# A successful tree termination can race with PID exit or identity recheck.
 $script:mockTreeExitCode = 0
 $script:mockProcessAlive = $true
 $script:mockProcessChecks = 0
@@ -110,14 +110,14 @@ $script:mockExitAfterFirstCheck = $false
 $script:mockVerifyCount = 0
 $script:mockVerifiedResults = @($true, $false)
 $script:mockTaskkillCalls = @()
-$reusedAfterSuccess = ""
+$identityChangedAfterSuccess = ""
 try {
     Stop-VerifiedOwnedProcess -ProcessId 424242 -ExpectedExecutable "C:\Program Files\Node\node.exe" -ExpectedStartTime ([DateTime]::UtcNow.ToString("o")) -CommandLineContains @("C:\GugakSignage", "dist\server.js") | Out-Null
 } catch {
-    $reusedAfterSuccess = $_.Exception.Message
+    $identityChangedAfterSuccess = $_.Exception.Message
 }
-if ($reusedAfterSuccess -notmatch "IDENTITY_CHANGED" -or $script:mockTaskkillCalls.Count -ne 1) {
-    throw "A reused PID after successful tree termination must never be killed again."
+if ($identityChangedAfterSuccess -notmatch "IDENTITY_CHANGED" -or $script:mockTaskkillCalls.Count -ne 1) {
+    throw "A PID whose identity cannot be verified after successful tree termination must never be killed again."
 }
 
 [pscustomobject]@{
@@ -128,7 +128,7 @@ if ($reusedAfterSuccess -notmatch "IDENTITY_CHANGED" -or $script:mockTaskkillCal
     pidReuseBlockedAfterTreeFailure = $true
     exitDuringRecheckHandled = $true
     successThenExitHandled = $true
-    successThenPidReuseBlocked = $true
+    successThenUnverifiedIdentityBlocked = $true
 } | ConvertTo-Json -Compress
 
 
