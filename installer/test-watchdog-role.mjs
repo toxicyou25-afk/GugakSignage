@@ -191,6 +191,35 @@ test('remote Player Host requires HTTPS and a readable PEM CA bundle', (t) => {
   assert.equal(resolved.managerCaFile, path.resolve(caFile));
 });
 
+test('Player Host watchdog child receives the configured Manager CA before Node starts', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'watchdog-child-environment-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const managerCaFile = path.join(directory, 'manager-ca.pem');
+  fs.writeFileSync(managerCaFile, '-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n');
+  const envFile = path.join(directory, 'player.env');
+  const managerUrl = 'https://manager.internal.test/';
+  const roleConfig = resolveWatchdogRole({
+    role: 'player-host',
+    playerUrl: 'http://127.0.0.1:43127/player/',
+    managerUrl,
+    managerCaFile,
+  });
+  const parentEnvironment = { PATH: 'parent-path', NODE_EXTRA_CA_CERTS: 'stale-parent-ca.pem' };
+
+  assert.equal(typeof watchdogRole.createServerChildEnvironment, 'function');
+  const childEnvironment = watchdogRole.createServerChildEnvironment(parentEnvironment, { envFile }, roleConfig);
+
+  assert.deepEqual(childEnvironment, {
+    PATH: 'parent-path',
+    NODE_EXTRA_CA_CERTS: managerCaFile,
+    GUGAK_ENV_FILE: envFile,
+    GUGAK_INSTALLED: '1',
+    GUGAK_MANAGER_URL: managerUrl,
+    GUGAK_TLS_CA_FILE: managerCaFile,
+  });
+  assert.deepEqual(parentEnvironment, { PATH: 'parent-path', NODE_EXTRA_CA_CERTS: 'stale-parent-ca.pem' });
+});
+
 test('health target uses TLS only for LAN Manager, even after role changes', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'watchdog-health-target-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -231,3 +260,4 @@ test('role-specific overrides cannot redirect the watchdog to another executable
   }), /Player Host URL must use http:\/\/127\.0\.0\.1:43127\/player\//);
   assert.throws(() => resolveWatchdogRole({ role: 'unknown', port: 3000 }), /Invalid install role/);
 });
+

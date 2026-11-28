@@ -15,7 +15,7 @@ import {
 import { classifyPlayerState } from './watchdog-health.mjs';
 import { openAdminOnStartup } from './admin-startup.mjs';
 import { verifyAdoptedPlayerStillOwned, verifyPlayerProcessIdentity } from './player-adoption.mjs';
-import { managerHealthCaCertificates, resolveWatchdogHealthTarget, resolveWatchdogRole } from './watchdog-role.mjs';
+import { createServerChildEnvironment, managerHealthCaCertificates, resolveWatchdogHealthTarget, resolveWatchdogRole } from './watchdog-role.mjs';
 import {
   clearPlayerCommand,
   desiredAfterBrowserExit,
@@ -758,18 +758,7 @@ async function startServer(reason) {
   serverRestartTimer = null;
   try {
     if (await adoptPreviousServer()) return;
-    const childEnvironment = {
-      ...process.env,
-      GUGAK_ENV_FILE: config.envFile,
-      GUGAK_INSTALLED: '1',
-    };
-    if (role === 'player-host') {
-      childEnvironment.GUGAK_MANAGER_URL = managerUrl;
-      if (managerCaFile) {
-        childEnvironment.GUGAK_TLS_CA_FILE = managerCaFile;
-        childEnvironment.NODE_EXTRA_CA_CERTS = managerCaFile;
-      }
-    }
+    const childEnvironment = createServerChildEnvironment(process.env, config, roleConfig);
     const child = spawn(config.nodePath || process.execPath, [path.join(installDir, 'dist', serverEntry)], {
       cwd: installDir,
       env: childEnvironment,
@@ -1368,3 +1357,4 @@ writeLog('INFO', 'watchdog started', {
 });
 writeState();
 writePlayerState();
+

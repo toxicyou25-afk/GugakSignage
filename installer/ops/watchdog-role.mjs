@@ -82,6 +82,22 @@ export function resolveWatchdogRole(config) {
   };
 }
 
+export function createServerChildEnvironment(environment, config, roleConfig) {
+  const childEnvironment = {
+    ...environment,
+    GUGAK_ENV_FILE: config.envFile,
+    GUGAK_INSTALLED: '1',
+  };
+  if (roleConfig.role === 'player-host') {
+    childEnvironment.GUGAK_MANAGER_URL = roleConfig.managerUrl;
+    if (roleConfig.managerCaFile) {
+      childEnvironment.GUGAK_TLS_CA_FILE = roleConfig.managerCaFile;
+      childEnvironment.NODE_EXTRA_CA_CERTS = roleConfig.managerCaFile;
+    }
+  }
+  return childEnvironment;
+}
+
 export function resolveWatchdogHealthTarget(config, roleConfig = resolveWatchdogRole(config)) {
   if (roleConfig.role !== 'manager' || config.mode !== 'lan') {
     return { url: `http://127.0.0.1:${roleConfig.healthPort}/api/health` };
@@ -113,3 +129,4 @@ export function resolveWatchdogHealthTarget(config, roleConfig = resolveWatchdog
     caFile,
   };
 }
+
