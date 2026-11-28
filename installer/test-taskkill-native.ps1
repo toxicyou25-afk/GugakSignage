@@ -17,6 +17,7 @@ $script:mockExitAfterFirstCheck = $false
 $script:mockVerifyCount = 0
 $script:mockVerifiedResults = @($true, $true)
 $script:mockTaskkillCalls = @()
+$script:mockTreeExitCode = 128
 function Get-CimInstance {
     [CmdletBinding()]
     param([string]$ClassName, [string]$Filter)
@@ -55,7 +56,7 @@ function Invoke-TaskkillProcessTree {
     [CmdletBinding()]
     param([int]$ProcessId, [switch]$RootOnly)
     $script:mockTaskkillCalls += [pscustomobject]@{ ProcessId = $ProcessId; RootOnly = [bool]$RootOnly }
-    if (-not $RootOnly) { return [pscustomobject]@{ ExitCode = 128; Output = "access denied for child process" } }
+    if (-not $RootOnly) { return [pscustomobject]@{ ExitCode = $script:mockTreeExitCode; Output = "tree result" } }
     $script:mockProcessAlive = $false
     return [pscustomobject]@{ ExitCode = 0; Output = "" }
 }
@@ -90,6 +91,35 @@ if (-not $exited -or $script:mockTaskkillCalls.Count -ne 1) {
     throw "A process that exits during identity recheck must succeed without a second kill."
 }
 
+# A successful tree termination can race with PID exit or identity recheck.
+$script:mockTreeExitCode = 0
+$script:mockProcessAlive = $true
+$script:mockProcessChecks = 0
+$script:mockExitAfterFirstCheck = $true
+$script:mockVerifyCount = 0
+$script:mockVerifiedResults = @($true, $false)
+$script:mockTaskkillCalls = @()
+$exitedAfterSuccess = Stop-VerifiedOwnedProcess -ProcessId 424242 -ExpectedExecutable "C:\Program Files\Node\node.exe" -ExpectedStartTime ([DateTime]::UtcNow.ToString("o")) -CommandLineContains @("C:\GugakSignage", "dist\server.js")
+if (-not $exitedAfterSuccess -or $script:mockTaskkillCalls.Count -ne 1) {
+    throw "A PID that disappears after successful tree termination must be treated as stopped."
+}
+
+$script:mockProcessAlive = $true
+$script:mockProcessChecks = 0
+$script:mockExitAfterFirstCheck = $false
+$script:mockVerifyCount = 0
+$script:mockVerifiedResults = @($true, $false)
+$script:mockTaskkillCalls = @()
+$identityChangedAfterSuccess = ""
+try {
+    Stop-VerifiedOwnedProcess -ProcessId 424242 -ExpectedExecutable "C:\Program Files\Node\node.exe" -ExpectedStartTime ([DateTime]::UtcNow.ToString("o")) -CommandLineContains @("C:\GugakSignage", "dist\server.js") | Out-Null
+} catch {
+    $identityChangedAfterSuccess = $_.Exception.Message
+}
+if ($identityChangedAfterSuccess -notmatch "IDENTITY_CHANGED" -or $script:mockTaskkillCalls.Count -ne 1) {
+    throw "A PID whose identity cannot be verified after successful tree termination must never be killed again."
+}
+
 [pscustomobject]@{
     result = "passed"
     nonZeroExitPreserved = $true
@@ -97,5 +127,8 @@ if (-not $exited -or $script:mockTaskkillCalls.Count -ne 1) {
     verifiedRootRetry = $true
     pidReuseBlockedAfterTreeFailure = $true
     exitDuringRecheckHandled = $true
+    successThenExitHandled = $true
+    successThenUnverifiedIdentityBlocked = $true
 } | ConvertTo-Json -Compress
+
 
