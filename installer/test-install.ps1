@@ -1263,6 +1263,11 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
     }
     $report.checks.liveRoleChangeRestartsServicesAndPreservesData = $true
 
+    $roleRestoreLoginContent = [System.Net.Http.StringContent]::new((@{ password = $savedManagerPassword } | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, "application/json")
+    $roleRestoreLoginResponse = $adminApiClient.PostAsync("http://127.0.0.1:$port/api/auth/login", $roleRestoreLoginContent).GetAwaiter().GetResult()
+    if (-not $roleRestoreLoginResponse.IsSuccessStatusCode) { throw "Manager login with the preserved password failed after role changes: HTTP $([int]$roleRestoreLoginResponse.StatusCode)" }
+    $report.checks.managerLoginAfterRoleChanges = $true
+
     $envFile = Join-Path $dataDir ".env"
     $envText = [IO.File]::ReadAllText($envFile, [Text.UTF8Encoding]::new($false, $true))
     $adminPasswordValue = Get-EnvValue -EnvFile $envFile -Name "ADMIN_PASSWORD"
