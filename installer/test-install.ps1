@@ -1292,9 +1292,9 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
     $httpHandler.CookieContainer = $cookieContainer
     $adminApiClient = [System.Net.Http.HttpClient]::new($httpHandler)
     $adminApiClient.DefaultRequestHeaders.Add("X-Gugak-Request", "1")
-    $loginContent = [System.Net.Http.StringContent]::new((@{ password = $savedManagerPassword } | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, "application/json")
+    $loginContent = [System.Net.Http.StringContent]::new((@{ password = $freshInstallPassword } | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, "application/json")
     $loginResponse = $adminApiClient.PostAsync("http://127.0.0.1:$port/api/auth/login", $loginContent).GetAwaiter().GetResult()
-    if (-not $loginResponse.IsSuccessStatusCode) { throw "Manager login with the preserved password failed after role changes: HTTP $([int]$loginResponse.StatusCode)" }
+    if (-not $loginResponse.IsSuccessStatusCode) { throw "Manager login with the existing database password failed after role changes: HTTP $([int]$loginResponse.StatusCode)" }
     $baseUri = [Uri]::new("http://127.0.0.1:$port/")
     if ($cookieContainer.GetCookies($baseUri).Count -lt 1) {
         throw "관리자 로그인 세션 쿠키를 받지 못했습니다."

@@ -1467,7 +1467,7 @@ async function initializeRuntimeSettings() {
   const envFile = path.resolve(config.envFile || path.join(config.dataDir, '.env'));
   for (const key of [
     'GUGAK_ROLE', 'GUGAK_MODE', 'HOST', 'PORT', 'DATA_DIR', 'DB_PATH', 'UPLOAD_DIR', 'ADMIN_PASSWORD',
-    'SESSION_SECRET', 'GUGAK_TLS_CERT_FILE', 'GUGAK_TLS_KEY_FILE', 'GUGAK_TLS_CA_FILE',
+    'SESSION_SECRET', 'SEED_SAMPLES', 'GUGAK_TLS_CERT_FILE', 'GUGAK_TLS_KEY_FILE', 'GUGAK_TLS_CA_FILE',
     'GUGAK_MANAGER_BASE_URL', 'GUGAK_MANAGER_URL', 'NODE_EXTRA_CA_CERTS',
   ]) delete process.env[key];
   process.env.GUGAK_ENV_FILE = envFile;
@@ -1476,9 +1476,9 @@ async function initializeRuntimeSettings() {
   process.env.DATA_DIR = path.resolve(config.dataDir);
   process.env.PORT = String(managerPort);
   const importDist = (name) => import(pathToFileURL(path.join(installDir, 'dist', name)).href);
-  const [envModule, configModule, dbModule, passwordModule, preferenceModule, transitionModule, supervisorModule,
+  const [envModule, configModule, bootstrapModule, preferenceModule, transitionModule, supervisorModule,
     processModule, settingsModule] = await Promise.all([
-    importDist('env.js'), importDist('config.js'), importDist('db.js'), importDist('admin-password.js'),
+    importDist('env.js'), importDist('config.js'), importDist('runtime-bootstrap.js'),
     importDist('runtime-preferences.js'), importDist('runtime-transition.js'), importDist('runtime-supervisor.js'),
     importDist('runtime-process.js'), importDist('local-settings-app.js'),
   ]);
@@ -1495,8 +1495,7 @@ async function initializeRuntimeSettings() {
     ...((process.env.GUGAK_TLS_CA_FILE || config.managerCaFile || runtimeAppConfig.tlsCertFile)
       ? { caFile: path.resolve(process.env.GUGAK_TLS_CA_FILE || config.managerCaFile || runtimeAppConfig.tlsCertFile) } : {}),
   };
-  localSettingsDb = dbModule.openDatabase(runtimeAppConfig.dbPath);
-  passwordModule.initializeAdminPassword(localSettingsDb, runtimeAppConfig);
+  localSettingsDb = bootstrapModule.initializeSettingsDatabase(runtimeAppConfig);
   const legacy = preferenceModule.legacyRuntimePreferences({
     role: config.role,
     mode: config.mode,
