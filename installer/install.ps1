@@ -28,6 +28,7 @@ param(
     [switch]$NoAutoStart,
     [switch]$NoStart,
     [switch]$ConfigureOnly,
+    [switch]$ForceServiceRestart,
     [switch]$AllowDataDirChange,
     [switch]$HeadlessBrowser,
     [switch]$NoAdminAutoOpen,
@@ -136,15 +137,18 @@ function Test-ServiceRestartRequired {
         [string]$RequestedTlsCertFile = "",
         [string]$RequestedTlsKeyFile = "",
         [string]$RequestedManagerBaseUrl = "",
-        [string]$RequestedNodePath = ""
+        [string]$RequestedNodePath = "",
+        [switch]$ForceServiceRestart
     )
     if (-not $PreviousConfig) { return $false }
+    if ($ForceServiceRestart) { return $true }
+    if ([int]$PreviousConfig.runtimeSettingsVersion -ne 1) { return $true }
     if ($RequestedNodePath -and
         -not [string]::Equals([string]$PreviousConfig.nodePath, $RequestedNodePath, [StringComparison]::OrdinalIgnoreCase)) {
         return $true
     }
     if ($RoleWasExplicit -and [string]$PreviousConfig.role -ne $RequestedRole) { return $true }
-    if ($RequestedRole -eq "manager") {
+    if ($RequestedRole -in @("manager", "integrated")) {
         if ([string]$PreviousConfig.mode -ne $RequestedMode) { return $true }
         if ($RequestedMode -eq "lan" -and (
             -not [string]::Equals([string]$PreviousConfig.tlsCertFile, $RequestedTlsCertFile, [StringComparison]::OrdinalIgnoreCase) -or
@@ -152,7 +156,7 @@ function Test-ServiceRestartRequired {
             -not [string]::Equals([string]$PreviousConfig.managerBaseUrl, $RequestedManagerBaseUrl, [StringComparison]::OrdinalIgnoreCase)
         )) { return $true }
     }
-    if ($RequestedRole -in @("player", "player-host") -and (
+    if ($RequestedRole -in @("integrated", "player", "player-host") -and (
         -not [string]::Equals([string]$PreviousConfig.managerUrl, $RequestedManagerUrl, [StringComparison]::OrdinalIgnoreCase) -or
         -not [string]::Equals([string]$PreviousConfig.managerCaFile, $RequestedManagerCaFile, [StringComparison]::OrdinalIgnoreCase)
     )) { return $true }
@@ -236,6 +240,42 @@ function Find-DebugPort {
     throw "브라우저 감시용 로컬 포트를 찾지 못했습니다."
 }
 
+function Get-InstallManifestMode {
+    param(
+        [Parameter(Mandatory = $true)][string]$WizardMode,
+        [Parameter(Mandatory = $true)]$RuntimePreferences,
+        [Parameter(Mandatory = $true)][bool]$LocalManagerTlsConfigured
+    )
+    if (-not $RuntimePreferences.lanEnabled) { return 'standalone' }
+    if ($RuntimePreferences.managerEnabled -and -not $LocalManagerTlsConfigured) {
+        throw 'Saved LAN preference requires local Manager TLS certificate, key, and HTTPS base URL before install.json can remain in LAN mode.'
+    }
+    return 'lan'
+}
+
+function Resolve-RemotePlayerOnlySetup {
+    param(
+        [Parameter(Mandatory = $true)][bool]$LanSelected,
+        [Parameter(Mandatory = $true)][bool]$LocalManagerTlsConfigured,
+        $SavedPreferences,
+        [Parameter(Mandatory = $true)][bool]$HasPreviousInstall,
+        [string]$ManagerUrl = '',
+        [string]$ManagerCaFile = ''
+    )
+    if (-not $LanSelected -or $LocalManagerTlsConfigured) { return $false }
+    if ($HasPreviousInstall) {
+        if (-not $SavedPreferences -or $SavedPreferences.managerEnabled) {
+            throw 'Saved Manager-enabled LAN preference cannot be downgraded to remote Player-only mode without local TLS.'
+        }
+        return $true
+    }
+    if ([string]::IsNullOrWhiteSpace($ManagerUrl) -or [string]::IsNullOrWhiteSpace($ManagerCaFile) -or
+        -not (Test-Path -LiteralPath $ManagerCaFile -PathType Leaf)) {
+        throw 'LAN setup without local Manager TLS requires an existing remote Manager HTTPS URL and CA certificate.'
+    }
+    return $true
+}
+
 function Write-InstallConfig {
     param(
         [string]$ConfigPath,
@@ -244,8 +284,11 @@ function Write-InstallConfig {
         [bool]$AdminAutoOpenEnabled,
         $PreviousConfig,
         [bool]$AutoStartRegistered,
-        [string]$WatchdogRole
+        [string]$WatchdogRole,
+        [Parameter(Mandatory = $true)]$RuntimePreferences,
+        [Parameter(Mandatory = $true)][bool]$LocalManagerTlsConfigured
     )
+    $manifestMode = Get-InstallManifestMode -WizardMode $Mode -RuntimePreferences $RuntimePreferences -LocalManagerTlsConfigured $LocalManagerTlsConfigured
     $createdAt = if ($PreviousConfig -and $PreviousConfig.createdAt) {
         [string]$PreviousConfig.createdAt
     } else {
@@ -262,21 +305,24 @@ function Write-InstallConfig {
         port                = $Port
         role                = $WatchdogRole
         setupRole           = $Role
-        mode                = $Mode
+        mode                = $manifestMode
         tlsCertFile         = $TlsCertFile
         tlsKeyFile          = $TlsKeyFile
         managerUrl          = $ManagerUrl
         managerCaFile       = $ManagerCaFile
         managerBaseUrl      = $ManagerBaseUrl
         playerAutoStart     = ($WatchdogRole -eq "player-host")
-        adminUrl            = if ($Role -eq "player") { $null } elseif ($Role -eq "manager" -and $Mode -eq "lan") { $ManagerBaseUrl.TrimEnd('/') + "/admin/" } else { "http://127.0.0.1:$Port/admin/" }
-        playerUrl           = $PlayerUrl
+        adminUrl            = if (-not $RuntimePreferences.managerEnabled -or $Role -eq "player") { $null } elseif ($manifestMode -eq "lan" -and $ManagerBaseUrl) { $ManagerBaseUrl.TrimEnd('/') + "/admin/" } else { "http://127.0.0.1:$Port/admin/" }
+        playerUrl           = "http://127.0.0.1:43127/player/"
         browserPath         = $BrowserPath
         nodePath            = $NodePath
         profileDir          = $ProfileDir
         taskName            = $TaskName
         firewallRuleName    = $FirewallRuleName
         debugPort           = $DebugPort
+        runtimeSettingsVersion = 1
+        playerHostPort      = 43127
+        localSettingsPort   = 43128
         browserHeadless     = $useHeadlessBrowser
         shortcuts           = $Shortcuts
         adminShortcuts      = $AdminShortcuts
@@ -284,6 +330,7 @@ function Write-InstallConfig {
             enabled = $AdminAutoOpenEnabled
         }
         autoStartRegistered = $AutoStartRegistered
+        autoStartEnabled    = [bool]$RuntimePreferences.autoStartEnabled
         createdAt           = $createdAt
         updatedAt           = [DateTime]::UtcNow.ToString("o")
         watchdog            = [ordered]@{
@@ -306,6 +353,78 @@ function Write-InstallConfig {
     }
     $json = $config | ConvertTo-Json -Depth 6
     [IO.File]::WriteAllText($ConfigPath, $json, [Text.UTF8Encoding]::new($false))
+}
+
+function Get-OrCreateRuntimePreferences {
+    param(
+        [Parameter(Mandatory = $true)][string]$PreferencesPath,
+        $PreviousConfig,
+        [Parameter(Mandatory = $true)][bool]$EffectiveAutoStartEnabled,
+        [bool]$DefaultManagerEnabled = $true,
+        [bool]$DefaultPlayerEnabled = $true,
+        [bool]$DefaultLanEnabled = $false,
+        [switch]$ReadOnly
+    )
+
+    function Read-ValidatedPreferences {
+        param([string]$Path)
+        try {
+            $value = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true))) -ErrorAction Stop
+        } catch {
+            throw "Invalid runtime-preferences.json: $($_.Exception.Message)"
+        }
+        $expected = @('version', 'managerEnabled', 'playerEnabled', 'lanEnabled', 'autoStartEnabled')
+        $actual = @($value.PSObject.Properties.Name)
+        if ($null -eq $value -or $value -is [Array] -or $actual.Count -ne $expected.Count -or
+            @($actual | Where-Object { $_ -notin $expected }).Count -gt 0 -or
+            @($expected | Where-Object { $_ -notin $actual }).Count -gt 0 -or
+            $value.version -ne 1 -or $value.managerEnabled -isnot [bool] -or
+            $value.playerEnabled -isnot [bool] -or $value.lanEnabled -isnot [bool] -or
+            $value.autoStartEnabled -isnot [bool]) {
+            throw 'Invalid runtime-preferences.json: expected version 1 and four boolean settings.'
+        }
+        return [pscustomobject][ordered]@{
+            version = 1
+            managerEnabled = $value.managerEnabled
+            playerEnabled = $value.playerEnabled
+            lanEnabled = $value.lanEnabled
+            autoStartEnabled = $value.autoStartEnabled
+        }
+    }
+
+    if (Test-Path -LiteralPath $PreferencesPath -PathType Leaf) {
+        return Read-ValidatedPreferences -Path $PreferencesPath
+    }
+    $legacyRole = if ($PreviousConfig -and $PreviousConfig.setupRole) { [string]$PreviousConfig.setupRole } elseif ($PreviousConfig -and $PreviousConfig.role) { [string]$PreviousConfig.role } elseif ($PreviousConfig) { 'integrated' } else { '' }
+    switch ($legacyRole) {
+        '' { $managerEnabled = $DefaultManagerEnabled; $playerEnabled = $DefaultPlayerEnabled; break }
+        { $_ -in @('all', 'integrated') } { $managerEnabled = $true; $playerEnabled = $true; break }
+        'manager' { $managerEnabled = $true; $playerEnabled = $false; break }
+        { $_ -in @('player', 'player-host') } { $managerEnabled = $false; $playerEnabled = $true; break }
+        default { throw "Cannot migrate runtime preferences: unsupported legacy role '$legacyRole'." }
+    }
+    $preferences = [pscustomobject][ordered]@{
+        version = 1
+        managerEnabled = [bool]$managerEnabled
+        playerEnabled = [bool]$playerEnabled
+        lanEnabled = if ($PreviousConfig) { [bool]($PreviousConfig.mode -eq 'lan') } else { $DefaultLanEnabled }
+        autoStartEnabled = $EffectiveAutoStartEnabled
+    }
+    if ($ReadOnly) { return $preferences }
+    $parent = Split-Path -Parent $PreferencesPath
+    New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    $temporary = $PreferencesPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [IO.File]::WriteAllText($temporary, ($preferences | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+        try { [IO.File]::Move($temporary, $PreferencesPath) }
+        catch {
+            if (Test-Path -LiteralPath $PreferencesPath -PathType Leaf) { return Read-ValidatedPreferences -Path $PreferencesPath }
+            throw
+        }
+    } finally {
+        Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+    }
+    return $preferences
 }
 
 function New-Shortcut {
@@ -348,6 +467,30 @@ function Test-AdminShortcutOwnedByInstall {
     return $false
 }
 
+function Test-SettingsShortcutOwnedByInstall {
+    param([string]$ShortcutPath, [string]$InstallDir)
+    if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) { return $true }
+    $targetPath = [GugakShortcutNative]::GetTargetPath($ShortcutPath)
+    $arguments = [GugakShortcutNative]::GetArguments($ShortcutPath).Trim()
+    $workingDirectory = [GugakShortcutNative]::GetWorkingDirectory($ShortcutPath)
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $settingsScript = Join-Path $InstallDir 'ops\open-settings.ps1'
+    $expectedArguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $settingsScript + '"'
+    return ((Test-PathEqual -Left $targetPath -Right $powershell) -and
+        [string]::Equals($arguments, $expectedArguments, [StringComparison]::OrdinalIgnoreCase) -and
+        (Test-PathEqual -Left $workingDirectory -Right $InstallDir))
+}
+
+function New-SettingsShortcut {
+    param([string]$ShortcutPath, [string]$Description)
+    $parent = Split-Path -Parent $ShortcutPath
+    New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    return Save-WindowsShortcut -ShortcutPath $ShortcutPath `
+        -TargetPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
+        -Arguments ('-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $InstallDir 'ops\open-settings.ps1') + '"') `
+        -WorkingDirectory $InstallDir -Description $Description -IconPath $BrowserPath
+}
+
 function Register-WatchdogTask {
     $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($existing -and -not (Test-ScheduledTaskOwnedByInstall -Task $existing -InstallDir $InstallDir)) {
@@ -362,7 +505,62 @@ function Register-WatchdogTask {
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
     $settings.Hidden = $true
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description "GugakSignage 서버와 재생기를 감시하고 로그인 후 자동 실행합니다." -Force | Out-Null
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description "GugakSignage installer; installDir=$InstallDir; Watchdog auto-start" -Force | Out-Null
+}
+
+function Get-InstallHealthTarget {
+    param(
+        [Parameter(Mandatory = $true)]$RuntimePreferences,
+        [Parameter(Mandatory = $true)][string]$WatchdogRole,
+        [Parameter(Mandatory = $true)][string]$NetworkMode,
+        [Parameter(Mandatory = $true)][int]$ManagerPort,
+        [string]$HttpsManagerBaseUrl = ""
+    )
+    if (-not $RuntimePreferences.managerEnabled) {
+        return [pscustomobject]@{ url = 'http://127.0.0.1:43128/api/health'; service = 'gugak-local-settings' }
+    }
+    if ($WatchdogRole -in @('integrated', 'manager') -and $NetworkMode -eq 'lan') {
+        return [pscustomobject]@{
+            url = $HttpsManagerBaseUrl.TrimEnd('/') + '/api/health'
+            service = 'gugak-signage'
+            fallbackUrl = 'http://127.0.0.1:43128/api/health'
+            fallbackService = 'gugak-local-settings'
+        }
+    }
+    if ($WatchdogRole -in @('integrated', 'manager')) {
+        return [pscustomobject]@{
+            url = "http://127.0.0.1:$ManagerPort/api/health"
+            service = 'gugak-signage'
+            fallbackUrl = 'http://127.0.0.1:43128/api/health'
+            fallbackService = 'gugak-local-settings'
+        }
+    }
+    if ($WatchdogRole -eq 'player-host') {
+        return [pscustomobject]@{ url = 'http://127.0.0.1:43127/api/health'; service = 'gugak-player-host' }
+    }
+    return [pscustomobject]@{
+        url = "http://127.0.0.1:$ManagerPort/api/health"
+        service = 'gugak-signage'
+        fallbackUrl = 'http://127.0.0.1:43128/api/health'
+        fallbackService = 'gugak-local-settings'
+    }
+}
+
+function Resolve-InstallHealthStatus {
+    param(
+        [Parameter(Mandatory = $true)][bool]$ManagerEnabled,
+        [Parameter(Mandatory = $true)][bool]$ManagerHealthy,
+        [Parameter(Mandatory = $true)][bool]$SettingsHealthy,
+        [string]$PrimaryService = 'gugak-signage'
+    )
+    if ($PrimaryService -eq 'gugak-local-settings' -and $SettingsHealthy) { return 'settings-ready' }
+    if ($ManagerHealthy) {
+        if ($PrimaryService -eq 'gugak-local-settings') { return 'settings-ready' }
+        if ($PrimaryService -eq 'gugak-signage' -and $ManagerEnabled) { return 'manager-ready' }
+        return 'service-ready'
+    }
+    if ($ManagerEnabled -and $PrimaryService -eq 'gugak-signage' -and $SettingsHealthy) { return 'settings-recovery' }
+    return 'unhealthy'
 }
 
 function Wait-ServerHealth {
@@ -370,34 +568,68 @@ function Wait-ServerHealth {
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     $handler = [System.Net.Http.HttpClientHandler]::new()
     $trustedCertificates = @()
-    if ($watchdogRole -eq "manager" -and $Mode -eq "lan" -and $TlsCertFile -and (Test-Path -LiteralPath $TlsCertFile -PathType Leaf)) {
-        $pemText = [IO.File]::ReadAllText($TlsCertFile)
-        foreach ($certificateMatch in [regex]::Matches($pemText, '(?s)-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----')) {
-            $certificateBytes = [Convert]::FromBase64String(($certificateMatch.Groups[1].Value -replace '\s', ''))
-            $trustedCertificates += [Security.Cryptography.X509Certificates.X509Certificate2]::new($certificateBytes)
+    $tlsValidationError = ''
+    if ($watchdogRole -in @("integrated", "manager") -and $Mode -eq "lan" -and $TlsCertFile -and (Test-Path -LiteralPath $TlsCertFile -PathType Leaf)) {
+        try {
+            $pemText = [IO.File]::ReadAllText($TlsCertFile)
+            foreach ($certificateMatch in [regex]::Matches($pemText, '(?s)-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----')) {
+                $certificateBytes = [Convert]::FromBase64String(($certificateMatch.Groups[1].Value -replace '\s', ''))
+                $trustedCertificates += [Security.Cryptography.X509Certificates.X509Certificate2]::new($certificateBytes)
+            }
+            if ($trustedCertificates.Count -eq 0) { throw "Manager HTTPS certificate contains no readable PEM certificates: $TlsCertFile" }
+        } catch {
+            $tlsValidationError = $_.Exception.Message
+            foreach ($trustedCertificate in $trustedCertificates) { $trustedCertificate.Dispose() }
+            $trustedCertificates = @()
         }
-        if ($trustedCertificates.Count -eq 0) {
-            $handler.Dispose()
-            throw "Manager HTTPS 인증서 파일에서 신뢰할 인증서를 읽지 못했습니다: $TlsCertFile"
+        if ($trustedCertificates.Count -gt 0) {
+            $certificateValidator = (Get-Command Test-ManagerTlsCertificate -CommandType Function -ErrorAction Stop).ScriptBlock
+            $handler.ServerCertificateCustomValidationCallback = {
+                param($request, $certificate, $chain, $sslPolicyErrors)
+                return (& $certificateValidator -Certificate $certificate -SslPolicyErrors $sslPolicyErrors -TrustedCertificates $trustedCertificates)
+            }.GetNewClosure()
         }
-        $certificateValidator = (Get-Command Test-ManagerTlsCertificate -CommandType Function -ErrorAction Stop).ScriptBlock
-        $handler.ServerCertificateCustomValidationCallback = {
-            param($request, $certificate, $chain, $sslPolicyErrors)
-            return (& $certificateValidator -Certificate $certificate -SslPolicyErrors $sslPolicyErrors -TrustedCertificates $trustedCertificates)
-        }.GetNewClosure()
     }
     $client = [System.Net.Http.HttpClient]::new($handler)
     $client.Timeout = [TimeSpan]::FromSeconds(2)
-    $healthPort = if ($watchdogRole -eq "player-host") { 43127 } else { $Port }
-    $healthService = if ($watchdogRole -eq "player-host") { "gugak-player-host" } else { "gugak-signage" }
-    $healthUrl = if ($watchdogRole -eq "manager" -and $Mode -eq "lan") { $ManagerBaseUrl.TrimEnd('/') + "/api/health" } else { "http://127.0.0.1:$healthPort/api/health" }
+    $savedRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $DataDir 'control\runtime-preferences.json') -PreviousConfig $previousConfig -EffectiveAutoStartEnabled $false -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true -DefaultLanEnabled ($networkModeSelected -eq 'lan') -ReadOnly
+    $healthTarget = Get-InstallHealthTarget -RuntimePreferences $savedRuntimePreferences -WatchdogRole $watchdogRole -NetworkMode $Mode -ManagerPort $Port -HttpsManagerBaseUrl $ManagerBaseUrl
+    $healthUrl = $healthTarget.url
+    $healthService = $healthTarget.service
+    $currentInstallConfig = if (Test-Path -LiteralPath $configPath -PathType Leaf) { Read-JsonFile -Path $configPath } else { $null }
+    $runtimeSettingsEnabled = $currentInstallConfig -and $currentInstallConfig.runtimeSettingsVersion -eq 1
+    $settingsRecoveryAfter = [DateTime]::UtcNow.AddSeconds([Math]::Min(20, $TimeoutSeconds))
     try {
         while ([DateTime]::UtcNow -lt $deadline) {
+            $primaryHealthy = $false
+            $settingsHealthy = $false
             try {
                 $content = $client.GetStringAsync($healthUrl).GetAwaiter().GetResult()
                 $response = $content | ConvertFrom-Json
-                if ($response.ok -and $response.service -eq $healthService) { return $true }
+                $primaryHealthy = [bool]($response.ok -and $response.service -eq $healthService)
+                if ($tlsValidationError -and $healthService -eq 'gugak-signage' -and $Mode -eq 'lan') { $primaryHealthy = $false }
             } catch {
+            }
+            if ($healthService -eq 'gugak-local-settings') { $settingsHealthy = $primaryHealthy }
+            if ($primaryHealthy) {
+                $status = Resolve-InstallHealthStatus -ManagerEnabled $savedRuntimePreferences.managerEnabled -ManagerHealthy $true -SettingsHealthy $settingsHealthy -PrimaryService $healthService
+                if ($status -eq 'manager-ready' -or $status -eq 'settings-ready' -or $status -eq 'service-ready') { return $status }
+            }
+            if ($runtimeSettingsEnabled -and $healthService -eq 'gugak-signage' -and
+                [DateTime]::UtcNow -ge $settingsRecoveryAfter -and $healthTarget.fallbackUrl) {
+                try {
+                    $settingsContent = $client.GetStringAsync([string]$healthTarget.fallbackUrl).GetAwaiter().GetResult()
+                    $settingsResponse = $settingsContent | ConvertFrom-Json
+                    $settingsHealthy = [bool]($settingsResponse.ok -and $settingsResponse.service -eq [string]$healthTarget.fallbackService)
+                } catch {
+                    $settingsHealthy = $false
+                }
+                $status = Resolve-InstallHealthStatus -ManagerEnabled $savedRuntimePreferences.managerEnabled -ManagerHealthy $false -SettingsHealthy $settingsHealthy -PrimaryService $healthService
+                if ($status -eq 'settings-recovery') {
+                    $detail = if ($tlsValidationError) { " TLS validation detail: $tlsValidationError" } else { '' }
+                    Write-Step "SETTINGS RECOVERY ONLY: Manager health failed and Manager is not ready. Use local settings to disable Manager/LAN; repair TLS setup before enabling LAN again.$detail"
+                    return $status
+                }
             }
             Start-Sleep -Milliseconds 500
         }
@@ -405,7 +637,8 @@ function Wait-ServerHealth {
         $client.Dispose()
         foreach ($trustedCertificate in $trustedCertificates) { $trustedCertificate.Dispose() }
     }
-    return $false
+    if ($tlsValidationError) { Write-Step "Manager TLS health validation did not complete: $tlsValidationError" }
+    return 'unhealthy'
 }
 
 $isAdmin = Test-IsAdministrator
@@ -424,20 +657,58 @@ $previousConfig = if (Test-Path -LiteralPath $configPath) {
 } else {
     $null
 }
-$roleExplicit = $PSBoundParameters.ContainsKey("Role") -and $Role
-if (-not $roleExplicit) {
-    $Role = if ($previousConfig -and $previousConfig.setupRole) { [string]$previousConfig.setupRole } else { "all" }
+$preInstallRuntimePreferences = $null
+if ($previousConfig -and $previousConfig.dataDir) {
+    $priorAutoStartEnabled = if ($previousConfig.PSObject.Properties.Name -contains 'autoStartEnabled') {
+        [bool]$previousConfig.autoStartEnabled
+    } else {
+        [bool]$previousConfig.autoStartRegistered
+    }
+    $priorPreferencesPath = Join-Path ([string]$previousConfig.dataDir) 'control\runtime-preferences.json'
+    $preInstallRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath $priorPreferencesPath `
+        -PreviousConfig $previousConfig -EffectiveAutoStartEnabled $priorAutoStartEnabled -ReadOnly
 }
+$roleExplicit = $PSBoundParameters.ContainsKey("Role") -and $Role
+if (-not $roleExplicit) { $Role = "all" }
 if (-not $Mode) { $Mode = if ($previousConfig -and $previousConfig.mode) { [string]$previousConfig.mode } else { "standalone" } }
+$networkModeSelected = $Mode
+$remotePlayerOnlySetup = $false
 if (-not $TlsCertFile -and $previousConfig) { $TlsCertFile = [string]$previousConfig.tlsCertFile }
 if (-not $TlsKeyFile -and $previousConfig) { $TlsKeyFile = [string]$previousConfig.tlsKeyFile }
 if (-not $ManagerUrl -and $previousConfig) { $ManagerUrl = [string]$previousConfig.managerUrl }
 if (-not $ManagerCaFile -and $previousConfig) { $ManagerCaFile = [string]$previousConfig.managerCaFile }
 if (-not $ManagerBaseUrl -and $previousConfig) { $ManagerBaseUrl = [string]$previousConfig.managerBaseUrl }
-if ($Role -eq "all" -and $Mode -ne "standalone") { throw "GUGAK_ROLE=all only supports GUGAK_MODE=standalone." }
 if ($Role -eq "player" -and $Mode -ne "lan") { throw "Player-only installs require LAN mode and an HTTPS Manager." }
-if ($Role -eq "manager" -and $Mode -eq "lan") {
-    if (-not $TlsCertFile -or -not $TlsKeyFile -or !(Test-Path -LiteralPath $TlsCertFile -PathType Leaf) -or !(Test-Path -LiteralPath $TlsKeyFile -PathType Leaf)) { throw "LAN Manager requires existing TLS certificate and key files." }
+if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
+    $hasLocalTlsCert = -not [string]::IsNullOrWhiteSpace($TlsCertFile)
+    $hasLocalTlsKey = -not [string]::IsNullOrWhiteSpace($TlsKeyFile)
+    if ($hasLocalTlsCert -ne $hasLocalTlsKey) { throw "Local Manager LAN TLS requires both a certificate and private key." }
+    if (-not $hasLocalTlsCert) {
+        $remotePlayerOnlySetup = Resolve-RemotePlayerOnlySetup -LanSelected $true `
+            -LocalManagerTlsConfigured $false -SavedPreferences $preInstallRuntimePreferences `
+            -HasPreviousInstall ([bool]$previousConfig) -ManagerUrl $ManagerUrl -ManagerCaFile $ManagerCaFile
+        if ($remotePlayerOnlySetup) {
+            $Mode = "standalone"
+            Write-Step "Remote Player-only LAN setup selected; local Manager remains disabled until TLS is configured."
+        }
+    } else {
+        if (!(Test-Path -LiteralPath $TlsCertFile -PathType Leaf) -or !(Test-Path -LiteralPath $TlsKeyFile -PathType Leaf)) { throw "LAN setup requires existing TLS certificate and key files." }
+        if (-not $ManagerUrl) { $ManagerUrl = $ManagerBaseUrl }
+        if (-not $ManagerCaFile) { $ManagerCaFile = $TlsCertFile }
+    }
+}
+if ($ManagerUrl -or $ManagerCaFile) {
+    $remoteManagerUri = $null
+    if (-not [Uri]::TryCreate($ManagerUrl, [UriKind]::Absolute, [ref]$remoteManagerUri) -or
+        $remoteManagerUri.Scheme -ne "https" -or $remoteManagerUri.UserInfo -or $remoteManagerUri.Query -or $remoteManagerUri.Fragment -or
+        ($remoteManagerUri.AbsolutePath -ne "/" -and $remoteManagerUri.AbsolutePath -ne "") -or
+        -not $ManagerCaFile -or -not (Test-Path -LiteralPath $ManagerCaFile -PathType Leaf)) {
+        throw "Remote Player Manager setup requires an HTTPS base URL and an existing CA certificate file."
+    }
+    $ManagerUrl = $remoteManagerUri.GetLeftPart([UriPartial]::Authority).TrimEnd('/')
+    $ManagerCaFile = (Resolve-Path -LiteralPath $ManagerCaFile).Path
+}
+if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
     $TlsCertFile = (Resolve-Path -LiteralPath $TlsCertFile).Path
     $TlsKeyFile = (Resolve-Path -LiteralPath $TlsKeyFile).Path
     $managerBaseUri = $null
@@ -507,8 +778,19 @@ if ($dataDirChanged -and -not $AllowDataDirChange) {
 }
 
 Assert-DataDirOutsideInstall -InstallDir $InstallDir -DataDir $DataDir
+$preinstallRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $DataDir 'control\runtime-preferences.json') `
+    -PreviousConfig $previousConfig -EffectiveAutoStartEnabled $false `
+    -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
+    -DefaultLanEnabled ($networkModeSelected -eq 'lan') -ReadOnly
+$effectiveRuntimeMode = if ($preinstallRuntimePreferences.lanEnabled) { 'lan' } else { 'standalone' }
 
-if ($Role -eq "manager" -and $Mode -eq "lan") {
+$preferencesPath = Join-Path $DataDir 'control\runtime-preferences.json'
+$preInstallRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath $preferencesPath -PreviousConfig $previousConfig `
+    -EffectiveAutoStartEnabled $false -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
+    -DefaultLanEnabled (($networkModeSelected -eq 'lan') -and -not $remotePlayerOnlySetup) -ReadOnly
+$Mode = if ($preInstallRuntimePreferences.lanEnabled) { 'lan' } else { 'standalone' }
+
+if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
     $bootstrapEnvFile = Join-Path $DataDir ".env"
     if (-not (Test-Path -LiteralPath $bootstrapEnvFile -PathType Leaf)) {
         $legacyBootstrapEnv = Join-Path $InstallDir ".env"
@@ -559,6 +841,7 @@ $previousAdminShortcuts = @()
 if ($previousConfig -and $previousConfig.adminShortcuts -and -not $dataDirChanged) {
     $previousAdminShortcuts = @($previousConfig.adminShortcuts | ForEach-Object { [string]$_ })
 }
+$settingsShortcutPaths = @()
 if ($DesktopDir -or $StartMenuDir -or $previousShortcuts.Count -lt 2) {
     if (-not $DesktopDir) { $DesktopDir = [Environment]::GetFolderPath("Desktop") }
     if (-not $StartMenuDir) {
@@ -572,8 +855,13 @@ if ($DesktopDir -or $StartMenuDir -or $previousShortcuts.Count -lt 2) {
         (Join-Path (Get-NormalizedPath -Path $DesktopDir) "열린안내판 관리자.lnk"),
         (Join-Path (Get-NormalizedPath -Path $StartMenuDir) "열린안내판 관리자.lnk")
     )
+    $settingsShortcutPaths = @(
+        (Join-Path (Get-NormalizedPath -Path $DesktopDir) "열린안내판 설정.lnk"),
+        (Join-Path (Get-NormalizedPath -Path $StartMenuDir) "열린안내판 설정.lnk")
+    )
 } else {
-    $shortcutPaths = @($previousShortcuts | ForEach-Object { Join-Path (Split-Path -Parent $_) "열린안내판.lnk" })
+    $shortcutPaths = @($previousShortcuts | Where-Object { [IO.Path]::GetFileName($_) -ne "열린안내판 설정.lnk" } | ForEach-Object { Join-Path (Split-Path -Parent $_) "열린안내판.lnk" } | Select-Object -Unique)
+    $settingsShortcutPaths = @($previousShortcuts | ForEach-Object { Join-Path (Split-Path -Parent $_) "열린안내판 설정.lnk" } | Select-Object -Unique)
     $adminShortcutPaths = if ($previousAdminShortcuts.Count -eq 2) {
         @($previousAdminShortcuts | ForEach-Object { Join-Path (Split-Path -Parent $_) "열린안내판 관리자.lnk" })
     } else {
@@ -592,8 +880,9 @@ if ($previousConfig -and $NodePath -and
     $NodePath = [string]$previousConfig.nodePath
 }
 $roleChanged = $previousConfig -and $roleExplicit -and ([string]$previousConfig.role -ne $watchdogRole)
-$serviceRestartRequired = Test-ServiceRestartRequired -PreviousConfig $previousConfig -RoleWasExplicit $roleExplicit -RequestedRole $watchdogRole -RequestedMode $Mode `
-    -RequestedManagerUrl $ManagerUrl -RequestedManagerCaFile $ManagerCaFile -RequestedTlsCertFile $TlsCertFile -RequestedTlsKeyFile $TlsKeyFile -RequestedManagerBaseUrl $ManagerBaseUrl -RequestedNodePath $NodePath
+$serviceRestartRequired = Test-ServiceRestartRequired -PreviousConfig $previousConfig -RoleWasExplicit $roleExplicit -RequestedRole $watchdogRole -RequestedMode $effectiveRuntimeMode `
+    -RequestedManagerUrl $ManagerUrl -RequestedManagerCaFile $ManagerCaFile -RequestedTlsCertFile $TlsCertFile -RequestedTlsKeyFile $TlsKeyFile -RequestedManagerBaseUrl $ManagerBaseUrl -RequestedNodePath $NodePath `
+    -ForceServiceRestart:$ForceServiceRestart
 if ($roleChanged -and $dataDirChanged) { throw "Role changes cannot be combined with a data-folder change." }
 if ($Role -eq "manager") { $shortcutPaths = @(); $adminShortcutPaths = @($adminShortcutPaths) }
 if ($Role -eq "player") {
@@ -635,6 +924,11 @@ try {
     foreach ($shortcutPath in $shortcutPaths) {
         if (-not (Test-ShortcutOwnedByInstall -ShortcutPath $shortcutPath -InstallDir $InstallDir)) {
             throw "기존 GugakSignage 바로가기가 이 설치의 것이 아닙니다. 덮어쓰지 않았습니다: $shortcutPath"
+        }
+    }
+    foreach ($settingsShortcutPath in $settingsShortcutPaths) {
+        if (-not (Test-SettingsShortcutOwnedByInstall -ShortcutPath $settingsShortcutPath -InstallDir $InstallDir)) {
+            throw "기존 설정 바로가기가 이 설치의 것이 아닙니다. 덮어쓰지 않았습니다: $settingsShortcutPath"
         }
     }
     foreach ($adminShortcutPath in $adminShortcutPaths) {
@@ -752,9 +1046,9 @@ try {
     }
     $installedOpsDir = Join-Path $InstallDir "ops"
     New-Item -ItemType Directory -Path $installedOpsDir -Force | Out-Null
-    foreach ($opsFile in @("admin-launch.vbs", "open-admin.ps1", "admin-startup.mjs", "player-state.mjs", "player-adoption.mjs")) {
+    foreach ($opsFile in @("admin-launch.vbs", "open-admin.ps1", "open-settings.ps1", "admin-startup.mjs", "player-state.mjs", "player-adoption.mjs")) {
         $destination = Join-Path $installedOpsDir $opsFile
-        if (Test-Path -LiteralPath $destination -PathType Leaf) { continue }
+        if ((Test-Path -LiteralPath $destination -PathType Leaf) -and $opsFile -ne "open-settings.ps1") { continue }
         $candidates = @(
             (Join-Path $PSScriptRoot "ops\$opsFile"),
             (Join-Path $PSScriptRoot "..\ops\$opsFile")
@@ -784,7 +1078,7 @@ try {
     if (-not (Test-Path -LiteralPath $envFile)) {
         Write-Step "환경 설정과 임의 비밀번호 생성"
         $newEnvAdminPassword = "0000"
-        if ($Role -eq "manager" -and $Mode -eq "lan") {
+        if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
             if ([string]::IsNullOrWhiteSpace($AdminPassword) -and -not $ConfigureOnly) {
                 $AdminPassword = Read-Host "Manager LAN 관리자 비밀번호 (0000 제외)"
             }
@@ -800,7 +1094,7 @@ try {
             (ConvertTo-EnvSetting -Name "ADMIN_PASSWORD" -Value $newEnvAdminPassword),
             [string]::Concat("SESSION_SECRET=", $sessionSecret),
             [string]::Concat("PORT=", $Port),
-            $(if ($Role -eq "player" -or ($Role -eq "manager" -and $Mode -eq "standalone")) { "HOST=127.0.0.1" } else { "HOST=0.0.0.0" }),
+            $(if ($Role -eq "player" -or $Mode -eq "standalone") { "HOST=127.0.0.1" } else { "HOST=0.0.0.0" }),
             "GUGAK_ROLE=$Role",
             "GUGAK_MODE=$Mode",
             (ConvertTo-EnvSetting -Name "DATA_DIR" -Value $DataDir),
@@ -828,7 +1122,7 @@ try {
         } else {
             Write-Step "기존 환경 설정 보존"
         }
-        if ($Role -eq "manager" -and $Mode -eq "lan") {
+        if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
             $existingAdminPassword = Get-EnvValue -EnvFile $envFile -Name "ADMIN_PASSWORD"
             if ([string]::IsNullOrWhiteSpace($existingAdminPassword) -or $existingAdminPassword -eq "0000") {
                 if ([string]::IsNullOrWhiteSpace($AdminPassword) -and -not $ConfigureOnly) {
@@ -847,12 +1141,12 @@ try {
         Set-EnvSetting -Path $envFile -Name "GUGAK_ROLE" -Value $Role
         Set-EnvSetting -Path $envFile -Name "GUGAK_MODE" -Value $Mode
     }
-    if ($Role -eq "manager" -and $Mode -eq "lan") {
+    if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
         Set-EnvSetting -Path $envFile -Name "HOST" -Value "0.0.0.0"
         Set-EnvSetting -Path $envFile -Name "GUGAK_TLS_CERT_FILE" -Value $TlsCertFile
         Set-EnvSetting -Path $envFile -Name "GUGAK_TLS_KEY_FILE" -Value $TlsKeyFile
         Set-EnvSetting -Path $envFile -Name "GUGAK_MANAGER_BASE_URL" -Value $ManagerBaseUrl
-    } elseif ($Role -eq "manager" -and $Mode -eq "standalone") {
+    } elseif ($Role -in @("all", "manager") -and $Mode -eq "standalone") {
         Set-EnvSetting -Path $envFile -Name "HOST" -Value "127.0.0.1"
     } elseif ($Role -eq "player") {
         Set-EnvSetting -Path $envFile -Name "HOST" -Value "127.0.0.1"
@@ -860,7 +1154,7 @@ try {
         if ($ManagerUrl) { Set-EnvSetting -Path $envFile -Name "GUGAK_MANAGER_URL" -Value $ManagerUrl }
         if ($ManagerCaFile) { Set-EnvSetting -Path $envFile -Name "GUGAK_TLS_CA_FILE" -Value $ManagerCaFile }
     }
-    if ($Role -eq "manager" -and $Mode -eq "lan") {
+    if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
         $managerBaseUri = [Uri]$ManagerBaseUrl
         if ($managerBaseUri.Port -ne $Port) { throw "Manager HTTPS base URL port must match the effective listener port from the preserved .env." }
     }
@@ -897,6 +1191,9 @@ try {
         }
         $null = New-Shortcut -ShortcutPath $shortcutPath -Description "열린안내판 서버와 관리자 페이지를 시작합니다."
     }
+    foreach ($settingsShortcutPath in $settingsShortcutPaths) {
+        $null = New-SettingsShortcut -ShortcutPath $settingsShortcutPath -Description "열린안내판 기능과 네트워크 설정을 엽니다."
+    }
     if ($adminShortcutPaths.Count -gt 0 -and -not (Test-Path -LiteralPath (Join-Path $InstallDir "ops\admin-launch.vbs") -PathType Leaf)) {
         throw "관리자 실행 파일이 없습니다. 설치 패키지를 다시 준비하세요: ops\admin-launch.vbs"
     }
@@ -921,24 +1218,43 @@ try {
         Write-Step "방화벽 인바운드 규칙 생성: TCP $Port"
     }
 
-    $autoStartRegistered = $false
-    if (-not $NoAutoStart) {
-        Register-WatchdogTask
-        $autoStartRegistered = $true
-        Write-Step "작업 스케줄러 자동 실행 등록: $TaskName"
+    $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $effectiveTaskEnabled = if ($existingTask) {
+        $existingTask.State -ne "Disabled"
+    } elseif ($previousConfig -and ($previousConfig.PSObject.Properties.Name -contains 'autoStartRegistered')) {
+        [bool]$previousConfig.autoStartRegistered
     } else {
-        $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        $autoStartRegistered = [bool]($existingTask -and $existingTask.State -ne "Disabled")
+        -not $NoAutoStart
     }
+    $preferencesPath = Join-Path $DataDir 'control\runtime-preferences.json'
+    $runtimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath $preferencesPath -PreviousConfig $previousConfig `
+        -EffectiveAutoStartEnabled $effectiveTaskEnabled `
+        -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
+        -DefaultLanEnabled ($networkModeSelected -eq 'lan')
 
-    Write-InstallConfig -ConfigPath $configPath -Shortcuts $shortcutPaths -AdminShortcuts $adminShortcutPaths -AdminAutoOpenEnabled $adminAutoOpenEnabled -PreviousConfig $previousConfig -AutoStartRegistered $autoStartRegistered -WatchdogRole $watchdogRole
+    Register-WatchdogTask
+    if ($runtimePreferences.autoStartEnabled) {
+        Enable-ScheduledTask -TaskName $TaskName -ErrorAction Stop | Out-Null
+        $autoStartRegistered = $true
+    } else {
+        Disable-ScheduledTask -TaskName $TaskName -ErrorAction Stop | Out-Null
+        $autoStartRegistered = $false
+    }
+    Write-Step "install-owned task registered; autostart=$(if ($autoStartRegistered) { 'enabled' } else { 'disabled' }): $TaskName"
+
+    $localManagerTlsConfigured = [bool]($TlsCertFile -and $TlsKeyFile -and $ManagerBaseUrl -and
+        (Test-Path -LiteralPath $TlsCertFile -PathType Leaf) -and (Test-Path -LiteralPath $TlsKeyFile -PathType Leaf))
+    Write-InstallConfig -ConfigPath $configPath -Shortcuts @($shortcutPaths + $settingsShortcutPaths) -AdminShortcuts $adminShortcutPaths `
+        -AdminAutoOpenEnabled $adminAutoOpenEnabled -PreviousConfig $previousConfig -AutoStartRegistered $autoStartRegistered `
+        -WatchdogRole $watchdogRole -RuntimePreferences $runtimePreferences -LocalManagerTlsConfigured $localManagerTlsConfigured
 
     # Remove only recorded legacy links owned by this installation, after new links and config exist.
     if ($previousConfig) {
         foreach ($oldPath in @($previousConfig.shortcuts)) {
-            if ($oldPath -and $shortcutPaths -notcontains [string]$oldPath -and
+            if ($oldPath -and $shortcutPaths -notcontains [string]$oldPath -and $settingsShortcutPaths -notcontains [string]$oldPath -and
                 (Test-Path -LiteralPath $oldPath -PathType Leaf) -and
-                (Test-ShortcutOwnedByInstall -ShortcutPath $oldPath -InstallDir $InstallDir)) { Remove-Item -LiteralPath $oldPath -Force }
+                ((Test-ShortcutOwnedByInstall -ShortcutPath $oldPath -InstallDir $InstallDir) -or
+                 (Test-SettingsShortcutOwnedByInstall -ShortcutPath $oldPath -InstallDir $InstallDir))) { Remove-Item -LiteralPath $oldPath -Force }
         }
         foreach ($oldPath in @($previousConfig.adminShortcuts)) {
             if ($oldPath -and $adminShortcutPaths -notcontains [string]$oldPath -and
@@ -963,7 +1279,7 @@ try {
 
 
     if (-not $NoStart) {
-        if (-not $NoAutoStart) {
+        if ($runtimePreferences.autoStartEnabled) {
             Start-ScheduledTask -TaskName $TaskName
         } else {
             $launchArgs = @{
@@ -975,7 +1291,8 @@ try {
             Start-Process @launchArgs
         }
         Write-Step "watchdog 시작 후 서버 상태 확인"
-        if (-not (Wait-ServerHealth -TimeoutSeconds 150)) {
+        $readinessOutcome = Wait-ServerHealth -TimeoutSeconds 150
+        if ($readinessOutcome -eq 'unhealthy') {
             $watchdogLog = Join-Path $LogDir "watchdog.log"
             $tail = if (Test-Path -LiteralPath $watchdogLog) {
                 (Get-Content -LiteralPath $watchdogLog -Tail 30) -join [Environment]::NewLine
@@ -984,8 +1301,14 @@ try {
             }
             throw "서버가 150초 안에 준비되지 않았습니다.$([Environment]::NewLine)$tail"
         }
-        $healthUrl = if ($watchdogRole -eq "manager" -and $Mode -eq "lan") { $ManagerBaseUrl.TrimEnd('/') + "/api/health" } elseif ($watchdogRole -eq "player-host") { "http://127.0.0.1:43127/api/health" } else { "http://127.0.0.1:$Port/api/health" }
-        Write-Step "서버 준비 완료: $healthUrl"
+        $healthUrl = if ($watchdogRole -in @("integrated", "manager") -and $Mode -eq "lan") { $ManagerBaseUrl.TrimEnd('/') + "/api/health" } elseif ($watchdogRole -eq "player-host") { "http://127.0.0.1:43127/api/health" } else { "http://127.0.0.1:$Port/api/health" }
+        if ($readinessOutcome -eq 'manager-ready') {
+            Write-Step "Manager 준비 완료: $healthUrl"
+        } elseif ($readinessOutcome -eq 'settings-ready') {
+            Write-Step "Local settings is available at http://127.0.0.1:43128/local-settings/; Manager is disabled and is not reported ready."
+        } elseif ($readinessOutcome -eq 'service-ready') {
+            Write-Step "서비스 준비 완료: $healthUrl"
+        }
     }
 
     Write-Step "설치 완료"
@@ -1001,7 +1324,7 @@ try {
         Write-Step "재생기 화면: $PlayerUrl"
         Write-Step "중앙 Manager: $ManagerUrl"
     } else {
-        $adminUrl = if ($Role -eq "manager" -and $Mode -eq "lan") { $ManagerBaseUrl.TrimEnd('/') + "/admin/" } else { "http://127.0.0.1:$Port/admin/" }
+        $adminUrl = if ($Mode -eq "lan" -and $Role -in @("all", "manager")) { $ManagerBaseUrl.TrimEnd('/') + "/admin/" } else { "http://127.0.0.1:$Port/admin/" }
         Write-Step "관리자 화면: $adminUrl"
         Write-Step "관리자 바로가기: $($adminShortcutPaths -join ', ')"
         Write-Step "관리자 페이지 자동 열기: $(if ($adminAutoOpenEnabled) { '사용' } else { '사용 안 함' })"

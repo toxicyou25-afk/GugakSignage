@@ -129,6 +129,9 @@ jobs:
         run: npm run build
       - name: Unit and API tests
         run: npm test
+      - name: Verify owned Windows automatic startup changes
+        shell: powershell
+        run: .\installer\test-runtime-autostart.ps1
       - name: Install prototype license audit packages
         run: npm ci --prefix prototype
       - name: Verify dependency license inventory

@@ -3,6 +3,7 @@
 param(
     [switch]$KeepTestArtifacts,
     [switch]$RegressionOnly,
+    [switch]$LifecycleOnly,
     [string]$EvidenceDir = ""
 )
 
@@ -11,6 +12,318 @@ Add-Type -AssemblyName System.Net.Http
 . (Join-Path $PSScriptRoot "ops\install-common.ps1")
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $installScript = Join-Path $PSScriptRoot "install.ps1"
+$installerDefinition = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "GugakSignage.iss"))
+if ($LifecycleOnly) {
+    $tokens = $null
+    $parseErrors = $null
+    $installAst = [Management.Automation.Language.Parser]::ParseFile($installScript, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count) { throw "Could not parse installer for runtime preference lifecycle tests." }
+    $installerSettingsOwnership = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Test-SettingsShortcutOwnedByInstall" }, $true)
+    if (-not $installerSettingsOwnership) { throw "Installer Settings shortcut ownership helper is missing." }
+    $installerSettingsOwnershipText = $installerSettingsOwnership.Extent.Text -replace 'function Test-SettingsShortcutOwnedByInstall', 'function Test-InstallerSettingsShortcutOwnedByInstall'
+    . ([scriptblock]::Create($installerSettingsOwnershipText))
+    $preferenceFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Get-OrCreateRuntimePreferences" }, $true)
+    if (-not $preferenceFunction) { throw "Installer runtime preference migration helper is missing." }
+    . ([scriptblock]::Create($preferenceFunction.Extent.Text))
+    $healthFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Get-InstallHealthTarget" }, $true)
+    if (-not $healthFunction) { throw "Installer settings health target helper is missing." }
+    . ([scriptblock]::Create($healthFunction.Extent.Text))
+    $healthStatusFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Resolve-InstallHealthStatus" }, $true)
+    if (-not $healthStatusFunction) { throw "Installer Manager/settings recovery health status helper is missing." }
+    . ([scriptblock]::Create($healthStatusFunction.Extent.Text))
+    $manifestModeFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Get-InstallManifestMode" }, $true)
+    if (-not $manifestModeFunction) { throw "Installer effective manifest mode helper is missing." }
+    . ([scriptblock]::Create($manifestModeFunction.Extent.Text))
+    $remotePlayerSetupFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Resolve-RemotePlayerOnlySetup" }, $true)
+    if (-not $remotePlayerSetupFunction) { throw "Installer legacy Player-only LAN setup resolver is missing." }
+    . ([scriptblock]::Create($remotePlayerSetupFunction.Extent.Text))
+    $restartFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Test-ServiceRestartRequired" }, $true)
+    if (-not $restartFunction) { throw "Installer service restart predicate is missing." }
+    . ([scriptblock]::Create($restartFunction.Extent.Text))
+
+    $lifecycleRoot = Join-Path ([IO.Path]::GetTempPath()) ("GugakSignage-lifecycle-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $lifecycleRoot -Force | Out-Null
+    try {
+        $taskInstall = Join-Path $lifecycleRoot 'task-install'
+        $taskLauncher = Join-Path $taskInstall 'ops\watchdog-launch.vbs'
+        $taskWscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        $ownedTask = [pscustomobject]@{
+            TaskPath = '\'
+            Description = "GugakSignage installer; installDir=$taskInstall"
+            Actions = @([pscustomobject]@{
+                Execute = $taskWscript
+                Arguments = '//B //NoLogo "' + $taskLauncher + '"'
+                WorkingDirectory = $taskInstall
+            })
+        }
+        if (-not (Test-ScheduledTaskOwnedByInstall -Task $ownedTask -InstallDir $taskInstall)) {
+            throw 'The exact owned watchdog task definition must be recognized.'
+        }
+        $extraArgumentTask = [pscustomobject]@{
+            TaskPath = '\'
+            Description = $ownedTask.Description
+            Actions = @([pscustomobject]@{
+                Execute = $taskWscript
+                Arguments = $ownedTask.Actions[0].Arguments + ' -malicious-extra-argument'
+                WorkingDirectory = $taskInstall
+            })
+        }
+        if (Test-ScheduledTaskOwnedByInstall -Task $extraArgumentTask -InstallDir $taskInstall) {
+            throw 'A same-name task with extra arguments must not be treated as this install-owned task.'
+        }
+        $extraActionTask = [pscustomobject]@{
+            TaskPath = '\'
+            Description = $ownedTask.Description
+            Actions = @($ownedTask.Actions[0], [pscustomobject]@{
+                Execute = $taskWscript; Arguments = '//B //NoLogo "C:\OtherApp\watchdog.vbs"'; WorkingDirectory = 'C:\OtherApp'
+            })
+        }
+        if (Test-ScheduledTaskOwnedByInstall -Task $extraActionTask -InstallDir $taskInstall) {
+            throw 'A same-name task with additional actions must not be overwritten or removed.'
+        }
+
+        $ownedInstallDir = Join-Path $lifecycleRoot 'shortcut-install'
+        $ownedOpsDir = Join-Path $ownedInstallDir 'ops'
+        New-Item -ItemType Directory -Path $ownedOpsDir -Force | Out-Null
+        $watchdogLauncher = Join-Path $ownedOpsDir 'watchdog-launch.vbs'
+        $adminLauncher = Join-Path $ownedOpsDir 'admin-launch.vbs'
+        [IO.File]::WriteAllText($watchdogLauncher, '# test', [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($adminLauncher, '# test', [Text.UTF8Encoding]::new($false))
+        $mainShortcut = Join-Path $lifecycleRoot 'owned-main.lnk'
+        $mainArguments = '//B //NoLogo "' + $watchdogLauncher + '"'
+        Save-WindowsShortcut -ShortcutPath $mainShortcut -TargetPath $taskWscript -Arguments $mainArguments -WorkingDirectory $ownedInstallDir | Out-Null
+        if (-not (Test-ShortcutOwnedByInstall -ShortcutPath $mainShortcut -InstallDir $ownedInstallDir)) { throw 'Exact watchdog shortcut ownership was not recognized.' }
+        $maliciousMainShortcut = Join-Path $lifecycleRoot 'foreign-main.lnk'
+        Save-WindowsShortcut -ShortcutPath $maliciousMainShortcut -TargetPath $taskWscript -Arguments ($mainArguments + ' -malicious-extra-argument') -WorkingDirectory $ownedInstallDir | Out-Null
+        if (Test-ShortcutOwnedByInstall -ShortcutPath $maliciousMainShortcut -InstallDir $ownedInstallDir) { throw 'A main shortcut with extra arguments must not be treated as owned.' }
+        $adminShortcut = Join-Path $lifecycleRoot 'owned-admin.lnk'
+        $adminArguments = '//B //NoLogo "' + $adminLauncher + '"'
+        Save-WindowsShortcut -ShortcutPath $adminShortcut -TargetPath $taskWscript -Arguments $adminArguments -WorkingDirectory $ownedInstallDir | Out-Null
+        if (-not (Test-AdminShortcutOwnedByInstall -ShortcutPath $adminShortcut -InstallDir $ownedInstallDir)) { throw 'Exact admin shortcut ownership was not recognized.' }
+        $maliciousAdminShortcut = Join-Path $lifecycleRoot 'foreign-admin.lnk'
+        Save-WindowsShortcut -ShortcutPath $maliciousAdminShortcut -TargetPath $taskWscript -Arguments ($adminArguments + ' -malicious-extra-argument') -WorkingDirectory $ownedInstallDir | Out-Null
+        if (Test-AdminShortcutOwnedByInstall -ShortcutPath $maliciousAdminShortcut -InstallDir $ownedInstallDir) { throw 'An admin shortcut with extra arguments must not be treated as owned.' }
+
+        $preferencesPath = Join-Path $lifecycleRoot "control\runtime-preferences.json"
+        $newPreferencesPath = Join-Path $lifecycleRoot "new-install\control\runtime-preferences.json"
+        $newPreferences = Get-OrCreateRuntimePreferences -PreferencesPath $newPreferencesPath -PreviousConfig $null -EffectiveAutoStartEnabled $true -DefaultLanEnabled $false
+        if ($newPreferences.managerEnabled -ne $true -or $newPreferences.playerEnabled -ne $true -or
+            $newPreferences.lanEnabled -ne $false -or $newPreferences.autoStartEnabled -ne $true) {
+            throw "Ordinary new installs must enable Manager, Player, and autostart while keeping LAN off in standalone mode."
+        }
+        $newLanPreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $lifecycleRoot "new-lan\control\runtime-preferences.json") -PreviousConfig $null -EffectiveAutoStartEnabled $true -DefaultLanEnabled $true
+        if ($newLanPreferences.managerEnabled -ne $true -or $newLanPreferences.playerEnabled -ne $true -or -not $newLanPreferences.lanEnabled) {
+            throw "New LAN installs must start Manager and Player with LAN enabled."
+        }
+        $remoteOnlyPreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $lifecycleRoot "remote-only\control\runtime-preferences.json") -PreviousConfig $null -EffectiveAutoStartEnabled $true -DefaultManagerEnabled $false -DefaultPlayerEnabled $true -DefaultLanEnabled $true
+        if ($remoteOnlyPreferences.managerEnabled -or -not $remoteOnlyPreferences.playerEnabled -or -not $remoteOnlyPreferences.lanEnabled) {
+            throw "Explicit remote-only setup must remain separate from ordinary Manager+Player defaults."
+        }
+        $remoteCaPath = Join-Path $lifecycleRoot 'remote-ca.pem'
+        [IO.File]::WriteAllText($remoteCaPath, 'test-ca', [Text.UTF8Encoding]::new($false))
+        if (-not (Resolve-RemotePlayerOnlySetup -LanSelected $true -LocalManagerTlsConfigured $false -SavedPreferences $remoteOnlyPreferences -HasPreviousInstall $true -ManagerUrl 'https://manager.example' -ManagerCaFile $remoteCaPath)) {
+            throw "Existing Player-only LAN preferences must survive upgrade without a local Manager identity."
+        }
+        $managerLanError = $null
+        try { $null = Resolve-RemotePlayerOnlySetup -LanSelected $true -LocalManagerTlsConfigured $false -SavedPreferences $newLanPreferences -HasPreviousInstall $true -ManagerUrl 'https://manager.example' -ManagerCaFile $remoteCaPath }
+        catch { $managerLanError = $_.Exception.Message }
+        if (-not $managerLanError -or $managerLanError -notmatch 'Manager') { throw "A saved Manager-enabled LAN role must not silently migrate to Player-only." }
+        if ((Get-InstallManifestMode -WizardMode 'lan' -RuntimePreferences ([pscustomobject]@{ managerEnabled = $true; lanEnabled = $true }) -LocalManagerTlsConfigured $true) -ne 'lan' -or
+            (Get-InstallManifestMode -WizardMode 'standalone' -RuntimePreferences $remoteOnlyPreferences -LocalManagerTlsConfigured $false) -ne 'lan' -or
+            (Get-InstallManifestMode -WizardMode 'lan' -RuntimePreferences ([pscustomobject]@{ lanEnabled = $false }) -LocalManagerTlsConfigured $false) -ne 'standalone') {
+            throw "install.json mode must follow the effective saved LAN preference rather than the wizard selection."
+        }
+        $missingLocalTlsError = $null
+        try { $null = Get-InstallManifestMode -WizardMode 'lan' -RuntimePreferences ([pscustomobject]@{ managerEnabled = $true; lanEnabled = $true }) -LocalManagerTlsConfigured $false }
+        catch { $missingLocalTlsError = $_.Exception.Message }
+        if (-not $missingLocalTlsError -or $missingLocalTlsError -notmatch 'TLS') { throw "LAN manifest mode without a local TLS identity must fail clearly." }
+
+        $legacyIntegrated = [pscustomobject]@{ role = 'integrated'; mode = 'standalone'; tlsCertFile = ''; tlsKeyFile = ''; managerBaseUrl = '' }
+        if (-not (Test-ServiceRestartRequired -PreviousConfig $legacyIntegrated -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'standalone')) {
+            throw "Upgrading a legacy integrated watchdog to runtime settings must restart the old process."
+        }
+        $previousIntegrated = [pscustomobject]@{ role = 'integrated'; runtimeSettingsVersion = 1; mode = 'standalone'; tlsCertFile = 'C:\\certs\\old.pem'; tlsKeyFile = 'C:\\certs\\old-key.pem'; managerBaseUrl = 'https://manager.example:3000' }
+        if (-not (Test-ServiceRestartRequired -PreviousConfig $previousIntegrated -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'lan' -RequestedTlsCertFile 'C:\\certs\\old.pem' -RequestedTlsKeyFile 'C:\\certs\\old-key.pem' -RequestedManagerBaseUrl 'https://manager.example:3000')) {
+            throw "Integrated Manager mode changes must restart the existing watchdog."
+        }
+        $previousIntegratedLan = [pscustomobject]@{ role = 'integrated'; runtimeSettingsVersion = 1; mode = 'lan'; tlsCertFile = 'C:\\certs\\old.pem'; tlsKeyFile = 'C:\\certs\\old-key.pem'; managerBaseUrl = 'https://manager.example:3000' }
+        if (-not (Test-ServiceRestartRequired -PreviousConfig $previousIntegratedLan -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'lan' -RequestedTlsCertFile 'C:\\certs\\new.pem' -RequestedTlsKeyFile 'C:\\certs\\new-key.pem' -RequestedManagerBaseUrl 'https://new-manager.example:3000')) {
+            throw "Integrated local TLS identity/base URL changes must restart the existing watchdog."
+        }
+        if (Test-ServiceRestartRequired -PreviousConfig $previousIntegrated -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'standalone' -RequestedTlsCertFile 'C:\\certs\\old.pem' -RequestedTlsKeyFile 'C:\\certs\\old-key.pem' -RequestedManagerBaseUrl 'https://manager.example:3000') {
+            throw "An unchanged integrated standalone configuration must not require a restart."
+        }
+        if (-not (Test-ServiceRestartRequired -PreviousConfig $previousIntegrated -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'standalone' -ForceServiceRestart)) {
+            throw "An installer upgrade must restart the watchdog even when role and network settings are unchanged."
+        }
+        if ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GugakSignage.iss')) -notmatch 'ForceServiceRestart') {
+            throw "The EXE upgrade must request a watchdog restart after replacing runtime files."
+        }
+        $previousRemoteIntegrated = [pscustomobject]@{ role = 'integrated'; runtimeSettingsVersion = 1; mode = 'lan'; managerUrl = 'https://old-manager.example'; managerCaFile = 'C:\\ca\\old.pem'; tlsCertFile = 'C:\\manager\\cert.pem'; tlsKeyFile = 'C:\\manager\\key.pem'; managerBaseUrl = 'https://manager.local:3000' }
+        if (-not (Test-ServiceRestartRequired -PreviousConfig $previousRemoteIntegrated -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'lan' -RequestedManagerUrl 'https://new-manager.example' -RequestedManagerCaFile 'C:\\ca\\old.pem' -RequestedTlsCertFile 'C:\\manager\\cert.pem' -RequestedTlsKeyFile 'C:\\manager\\key.pem' -RequestedManagerBaseUrl 'https://manager.local:3000')) {
+            throw "An integrated Player Manager endpoint change must restart its watchdog-owned Player Host."
+        }
+        $readOnlyPath = Join-Path $lifecycleRoot "read-only\control\runtime-preferences.json"
+        $null = Get-OrCreateRuntimePreferences -PreferencesPath $readOnlyPath -PreviousConfig $null -EffectiveAutoStartEnabled $true -ReadOnly
+        if (Test-Path -LiteralPath $readOnlyPath) { throw "A readiness-only preference read created runtime-preferences.json before task registration." }
+        $managerLegacy = [pscustomobject]@{ role = "manager"; setupRole = "manager"; mode = "lan"; autoStartRegistered = $false }
+        $managerPreferences = Get-OrCreateRuntimePreferences -PreferencesPath $preferencesPath -PreviousConfig $managerLegacy -EffectiveAutoStartEnabled $false
+        if ($managerPreferences.version -ne 1 -or $managerPreferences.managerEnabled -ne $true -or
+            $managerPreferences.playerEnabled -ne $false -or $managerPreferences.lanEnabled -ne $true -or
+            $managerPreferences.autoStartEnabled -ne $false) {
+            throw "Legacy Manager LAN settings were not migrated with the effective disabled task state."
+        }
+        $integratedPreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $lifecycleRoot "integrated\control\runtime-preferences.json") -PreviousConfig ([pscustomobject]@{ role = "integrated"; mode = "standalone" }) -EffectiveAutoStartEnabled $true
+        if ($integratedPreferences.managerEnabled -ne $true -or $integratedPreferences.playerEnabled -ne $true) {
+            throw "Legacy integrated installs must preserve both enabled roles during migration."
+        }
+        $managerOffHealth = Get-InstallHealthTarget -RuntimePreferences $remoteOnlyPreferences -WatchdogRole 'integrated' -NetworkMode 'lan' -ManagerPort 3000 -HttpsManagerBaseUrl 'https://manager.example'
+        if ($managerOffHealth.url -ne 'http://127.0.0.1:43128/api/health' -or $managerOffHealth.service -ne 'gugak-local-settings') {
+            throw "Manager-off readiness must probe the loopback settings service on port 43128."
+        }
+        $managerOnHealth = Get-InstallHealthTarget -RuntimePreferences ([pscustomobject]@{ managerEnabled = $true }) -WatchdogRole 'integrated' -NetworkMode 'lan' -ManagerPort 3000 -HttpsManagerBaseUrl 'https://manager.example'
+        if ($managerOnHealth.url -ne 'https://manager.example/api/health' -or $managerOnHealth.service -ne 'gugak-signage' -or
+            $managerOnHealth.fallbackUrl -ne 'http://127.0.0.1:43128/api/health' -or $managerOnHealth.fallbackService -ne 'gugak-local-settings') {
+            throw "Manager LAN readiness must retain HTTPS health validation."
+        }
+        $standaloneManagerHealth = Get-InstallHealthTarget -RuntimePreferences ([pscustomobject]@{ managerEnabled = $true }) -WatchdogRole 'integrated' -NetworkMode 'standalone' -ManagerPort 3000
+        if ($standaloneManagerHealth.url -ne 'http://127.0.0.1:3000/api/health' -or $standaloneManagerHealth.service -ne 'gugak-signage' -or
+            $standaloneManagerHealth.fallbackUrl -ne 'http://127.0.0.1:43128/api/health' -or $standaloneManagerHealth.fallbackService -ne 'gugak-local-settings') {
+            throw "Standalone Manager readiness must also offer local settings recovery."
+        }
+        if ((Resolve-InstallHealthStatus -ManagerEnabled $true -ManagerHealthy $true -SettingsHealthy $true) -ne 'manager-ready' -or
+            (Resolve-InstallHealthStatus -ManagerEnabled $true -ManagerHealthy $false -SettingsHealthy $true) -ne 'settings-recovery' -or
+            (Resolve-InstallHealthStatus -ManagerEnabled $true -ManagerHealthy $false -SettingsHealthy $false) -ne 'unhealthy' -or
+            (Resolve-InstallHealthStatus -ManagerEnabled $false -ManagerHealthy $false -SettingsHealthy $true -PrimaryService 'gugak-local-settings') -ne 'settings-ready') {
+            throw "Manager and recoverable settings readiness must remain distinct outcomes."
+        }
+        $firstBytes = [IO.File]::ReadAllBytes($preferencesPath)
+        $saved = [pscustomobject]@{ version = 1; managerEnabled = $false; playerEnabled = $true; lanEnabled = $false; autoStartEnabled = $false }
+        [IO.File]::WriteAllText($preferencesPath, ($saved | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+        $savedBytes = [IO.File]::ReadAllBytes($preferencesPath)
+        $preserved = Get-OrCreateRuntimePreferences -PreferencesPath $preferencesPath -PreviousConfig $managerLegacy -EffectiveAutoStartEnabled $true
+        if ($preserved.managerEnabled -ne $false -or $preserved.playerEnabled -ne $true -or $preserved.autoStartEnabled -ne $false -or
+            -not [Linq.Enumerable]::SequenceEqual([byte[]]$savedBytes, [byte[]][IO.File]::ReadAllBytes($preferencesPath))) {
+            throw "Existing runtime preferences were overwritten instead of preserved."
+        }
+        $invalidText = '{"version":1,"managerEnabled":"yes","playerEnabled":true,"lanEnabled":false,"autoStartEnabled":false}'
+        [IO.File]::WriteAllText($preferencesPath, $invalidText, [Text.UTF8Encoding]::new($false))
+        $invalidError = $null
+        try { $null = Get-OrCreateRuntimePreferences -PreferencesPath $preferencesPath -PreviousConfig $managerLegacy -EffectiveAutoStartEnabled $true }
+        catch { $invalidError = $_.Exception.Message }
+        if (-not $invalidError -or $invalidError -notmatch "runtime-preferences" -or
+            [IO.File]::ReadAllText($preferencesPath) -cne $invalidText) { throw "Invalid existing preferences were silently replaced or accepted." }
+
+        if ($installerDefinition -match "RolePage|설치할 기능" -or
+            [IO.File]::ReadAllText($installScript) -notmatch "open-settings\.ps1" -or
+            [IO.File]::ReadAllText((Join-Path $PSScriptRoot "ops\open-settings.ps1")) -notmatch "http://127\.0\.0\.1:43128/local-settings/") {
+            throw "EXE setup must omit role choice and provide the loopback local settings shortcut."
+        }
+        if ($installerDefinition -match 'Manager는 처음에 꺼져' -or $installerDefinition -notmatch 'Manager와 Player를 기본으로 함께 시작') {
+            throw "The ordinary fresh install must describe its Manager+Player enabled default."
+        }
+        if ($installerDefinition -notmatch '(?m)^Source: "ops\\\*"; DestDir: "\{app\}\\ops"' -or
+            $installerDefinition -match '(?m)^Source: "ops\\open-settings\.ps1"') {
+            throw "The settings shortcut script must be included by the recursive ops payload rule without a duplicate explicit file entry."
+        }
+        $installDefinition = [IO.File]::ReadAllText($installScript)
+        if ($installDefinition.LastIndexOf('Get-OrCreateRuntimePreferences -PreferencesPath', [StringComparison]::Ordinal) -gt
+            $installDefinition.IndexOf('Write-InstallConfig -ConfigPath', [StringComparison]::Ordinal)) {
+            throw "Legacy preferences must be created or validated before install.json is rewritten."
+        }
+        if ($installDefinition -notmatch '(?s)Write-InstallConfig\s+-ConfigPath.*?-RuntimePreferences\s+\$runtimePreferences.*?-LocalManagerTlsConfigured\s+\$localManagerTlsConfigured') {
+            throw "install.json generation must receive the effective runtime preference and Manager TLS identity state."
+        }
+        foreach ($manifestDefault in @(
+            'runtimeSettingsVersion\s*=\s*1',
+            'playerHostPort\s*=\s*43127',
+            'localSettingsPort\s*=\s*43128',
+            'playerUrl\s*=\s*"http://127\.0\.0\.1:43127/player/"'
+        )) {
+            if ($installDefinition -notmatch $manifestDefault) { throw "Installer manifest is missing watchdog runtime default: $manifestDefault" }
+        }
+        $settingsLauncherPath = Join-Path $PSScriptRoot "ops\open-settings.ps1"
+        $launcherTokens = $null
+        $launcherErrors = $null
+        $launcherAst = [Management.Automation.Language.Parser]::ParseFile($settingsLauncherPath, [ref]$launcherTokens, [ref]$launcherErrors)
+        if ($launcherErrors.Count) { throw "Could not parse settings shortcut launcher." }
+        $bootstrapFunction = $launcherAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Ensure-LocalSettingsService" }, $true)
+        if (-not $bootstrapFunction) { throw "Settings shortcut service bootstrap helper is missing." }
+        . ([scriptblock]::Create($bootstrapFunction.Extent.Text))
+        $launcherState = [pscustomobject]@{ starts = 0; probes = 0 }
+        $started = Ensure-LocalSettingsService -Probe { $launcherState.probes += 1; $launcherState.probes -ge 2 } -Start { $launcherState.starts += 1 } -TimeoutSeconds 1 -PollMilliseconds 5
+        if (-not $started -or $launcherState.starts -ne 1) { throw "Settings shortcut did not start its watchdog launcher after a failed health probe." }
+        $launcherState.starts = 0
+        $alreadyStarted = Ensure-LocalSettingsService -Probe { $true } -Start { $launcherState.starts += 1 } -TimeoutSeconds 1 -PollMilliseconds 5
+        if ($alreadyStarted -or $launcherState.starts -ne 0) { throw "Settings shortcut tried to launch a second watchdog while settings was already healthy." }
+        $timeoutStartCalls = [pscustomobject]@{ count = 0 }
+        $timeoutError = $null
+        try { $null = Ensure-LocalSettingsService -Probe { $false } -Start { $timeoutStartCalls.count += 1 } -TimeoutSeconds 1 -PollMilliseconds 10 }
+        catch { $timeoutError = $_.Exception.Message }
+        if (-not $timeoutError -or $timeoutError -notmatch "timed out" -or $timeoutStartCalls.count -ne 1) {
+            throw "Settings shortcut did not report its bounded startup timeout after one launch attempt."
+        }
+        $launcherDefinition = [IO.File]::ReadAllText($settingsLauncherPath)
+        if ($launcherDefinition -notmatch "127\.0\.0\.1:43128/api/health" -or
+            $launcherDefinition -notmatch "watchdog-launch\.vbs" -or
+            $launcherDefinition -notmatch "System32\\wscript\.exe") {
+            throw "Settings shortcut must probe and start only this install's watchdog launcher on the local machine."
+        }
+        if ($launcherDefinition -notmatch '\[int\]\$TimeoutSeconds\s*=\s*300') {
+            throw "Settings shortcut startup wait must cover the watchdog's bounded Manager readiness period."
+        }
+        $uninstallScript = Join-Path $PSScriptRoot "uninstall.ps1"
+        $uninstallTokens = $null
+        $uninstallErrors = $null
+        $uninstallAst = [Management.Automation.Language.Parser]::ParseFile($uninstallScript, [ref]$uninstallTokens, [ref]$uninstallErrors)
+        if ($uninstallErrors.Count) { throw "Could not parse uninstall shortcut lifecycle." }
+        $settingsOwnershipFunction = $uninstallAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Test-SettingsShortcutOwnedByInstall" }, $true)
+        $removeShortcutFunction = $uninstallAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Remove-ExactShortcut" }, $true)
+        if (-not $settingsOwnershipFunction -or -not $removeShortcutFunction) { throw "Uninstaller settings shortcut ownership/removal functions are missing." }
+        . ([scriptblock]::Create($settingsOwnershipFunction.Extent.Text))
+        . ([scriptblock]::Create($removeShortcutFunction.Extent.Text))
+        function Write-Step { param([string]$Message) }
+        $installDir = Join-Path $lifecycleRoot "settings-shortcut-install"
+        $installOps = Join-Path $installDir "ops"
+        $shortcutRoot = Join-Path $lifecycleRoot "settings-shortcuts"
+        New-Item -ItemType Directory -Path $installOps,$shortcutRoot -Force | Out-Null
+        $settingsScript = Join-Path $installOps "open-settings.ps1"
+        [IO.File]::WriteAllText($settingsScript, "# test", [Text.UTF8Encoding]::new($false))
+        $settingsName = "열린안내판 설정.lnk"
+        $powershellPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+        $settingsArguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $settingsScript + '"'
+        $ownedSettingsLink = Join-Path $shortcutRoot $settingsName
+        Save-WindowsShortcut -ShortcutPath $ownedSettingsLink -TargetPath $powershellPath -Arguments $settingsArguments -WorkingDirectory $installDir | Out-Null
+        if (-not (Test-InstallerSettingsShortcutOwnedByInstall -ShortcutPath $ownedSettingsLink -InstallDir $installDir)) { throw "Installer did not recognize its exact Settings shortcut." }
+        if (-not (Test-SettingsShortcutOwnedByInstall -ShortcutPath $ownedSettingsLink -InstallDir $installDir)) { throw "Exact Settings shortcut ownership was not recognized." }
+        Remove-ExactShortcut -ShortcutPath $ownedSettingsLink
+        if (Test-Path -LiteralPath $ownedSettingsLink) { throw "Owned Settings shortcut was left behind during uninstall." }
+
+        $wrongTargetLink = Join-Path $shortcutRoot ("wrong-target-" + $settingsName)
+        Save-WindowsShortcut -ShortcutPath $wrongTargetLink -TargetPath (Join-Path $env:SystemRoot "System32\wscript.exe") -Arguments $settingsArguments -WorkingDirectory $installDir | Out-Null
+        $wrongArgumentsLink = Join-Path $shortcutRoot ("wrong-arguments-" + $settingsName)
+        Save-WindowsShortcut -ShortcutPath $wrongArgumentsLink -TargetPath $powershellPath -Arguments '-File "C:\OtherApp\open-settings.ps1"' -WorkingDirectory $installDir | Out-Null
+        $extraArgumentsLink = Join-Path $shortcutRoot ("extra-arguments-" + $settingsName)
+        Save-WindowsShortcut -ShortcutPath $extraArgumentsLink -TargetPath $powershellPath -Arguments ($settingsArguments + ' -malicious-extra-argument') -WorkingDirectory $installDir | Out-Null
+        $wrongWorkingDirectoryLink = Join-Path $shortcutRoot ("wrong-working-directory-" + $settingsName)
+        Save-WindowsShortcut -ShortcutPath $wrongWorkingDirectoryLink -TargetPath $powershellPath -Arguments $settingsArguments -WorkingDirectory $shortcutRoot | Out-Null
+        foreach ($unrelatedShortcut in @($wrongTargetLink, $wrongArgumentsLink, $extraArgumentsLink, $wrongWorkingDirectoryLink)) {
+            if (Test-InstallerSettingsShortcutOwnedByInstall -ShortcutPath $unrelatedShortcut -InstallDir $installDir) { throw "Installer accepted an unrelated Settings shortcut: $unrelatedShortcut" }
+            if (Test-SettingsShortcutOwnedByInstall -ShortcutPath $unrelatedShortcut -InstallDir $installDir) { throw "An unrelated Settings-named shortcut was treated as install-owned: $unrelatedShortcut" }
+        }
+        $userDataMarker = Join-Path $lifecycleRoot "settings-shortcut-user-data.marker"
+        [IO.File]::WriteAllText($userDataMarker, "preserve", [Text.UTF8Encoding]::new($false))
+        Remove-ExactShortcut -ShortcutPath $wrongArgumentsLink
+        if (-not (Test-Path -LiteralPath $wrongArgumentsLink) -or -not (Test-Path -LiteralPath $userDataMarker)) {
+            throw "Uninstall removed an unrelated shortcut or user data."
+        }
+        if ($firstBytes.Length -eq 0) { throw "Migrated runtime preferences were not written." }
+        Write-Output "Focused installer lifecycle tests passed."
+    } finally {
+        Remove-Item -LiteralPath $lifecycleRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    exit 0
+}
 $verifyScript = Join-Path $PSScriptRoot "verify-browser.mjs"
 $guardScript = Join-Path $PSScriptRoot "test-guards.ps1"
 $watchdogTestScript = Join-Path $PSScriptRoot "test-watchdog.mjs"
@@ -176,6 +489,88 @@ if (env.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("Windows certif
         & (Get-Command node.exe).Source $parseProbe $regressionEnv $encodedRegressionPassword $PSCommandPath
         if ($LASTEXITCODE -ne 0) { throw "Node 24 parseEnv rejected fresh Manager .env values." }
 
+        # A normal EXE upgrade passes Role=all. A pre-runtime-settings Player Host
+        # must keep its remote Manager connection without requiring local Manager TLS.
+        $legacyPlayerRoot = Join-Path $regressionRoot "legacy-remote-player"
+        $legacyPlayerInstall = Join-Path $legacyPlayerRoot "app"
+        $legacyPlayerData = Join-Path $legacyPlayerRoot "data"
+        $legacyPlayerProfile = Join-Path $legacyPlayerRoot "profile"
+        $legacyPlayerTask = "GugakSignage-LegacyPlayer-$([guid]::NewGuid().ToString('N'))"
+        $legacyPlayerCa = Join-Path $legacyPlayerRoot "manager-ca.pem"
+        $legacyPlayerLogs = Join-Path $legacyPlayerData "logs"
+        $legacyPlayerCredentials = Join-Path $legacyPlayerData "control\player-host\credential.marker"
+        $legacyPlayerDatabase = Join-Path $legacyPlayerData "signage.sqlite"
+        $legacyPlayerUpload = Join-Path $legacyPlayerData "uploads\legacy-player-upload.marker"
+        New-Item -ItemType Directory -Path (Join-Path $legacyPlayerInstall "ops"),$legacyPlayerLogs,(Split-Path -Parent $legacyPlayerCredentials),(Split-Path -Parent $legacyPlayerUpload),$legacyPlayerProfile -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "ops\watchdog.mjs") -Destination (Join-Path $legacyPlayerInstall "ops\watchdog.mjs")
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "ops\stop.ps1") -Destination (Join-Path $legacyPlayerInstall "ops\stop.ps1")
+        [IO.File]::WriteAllText($legacyPlayerCa, "legacy remote Manager CA", [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($legacyPlayerDatabase, "legacy database bytes", [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($legacyPlayerCredentials, "legacy Player credential bytes", [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($legacyPlayerUpload, "legacy Player upload bytes", [Text.UTF8Encoding]::new($false))
+        $legacyPlayerDatabaseHash = (Get-FileHash -LiteralPath $legacyPlayerDatabase -Algorithm SHA256).Hash
+        $legacyPlayerManifest = [ordered]@{
+            product = "GugakSignage"
+            installDir = $legacyPlayerInstall
+            dataDir = $legacyPlayerData
+            logDir = $legacyPlayerLogs
+            profileDir = $legacyPlayerProfile
+            nodePath = (Get-Command node.exe).Source
+            browserPath = Join-Path $programFilesX86 "Microsoft\Edge\Application\msedge.exe"
+            port = 3000
+            role = "player-host"
+            setupRole = "player"
+            mode = "lan"
+            managerUrl = "https://manager.example"
+            managerCaFile = $legacyPlayerCa
+            managerBaseUrl = ""
+            tlsCertFile = ""
+            tlsKeyFile = ""
+            taskName = $legacyPlayerTask
+            firewallRuleName = "GugakSignage-LegacyPlayer-Firewall"
+            debugPort = 9331
+            autoStartRegistered = $false
+            autoStartEnabled = $false
+            shortcuts = @()
+            adminShortcuts = @()
+        }
+        [IO.File]::WriteAllText((Join-Path $legacyPlayerInstall "install.json"), ($legacyPlayerManifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $legacyPlayerData ".env"), "ADMIN_PASSWORD=legacy-safe-player-password`nSESSION_SECRET=legacy-player-session-secret`nPORT=3000`n", [Text.UTF8Encoding]::new($false))
+        $legacyPlayerArgs = @{
+            SourceDir = $repoRoot
+            InstallDir = $legacyPlayerInstall
+            NodePath = (Get-Command node.exe).Source
+            BrowserPath = Join-Path $programFilesX86 "Microsoft\Edge\Application\msedge.exe"
+            TaskName = $legacyPlayerTask
+            DesktopDir = Join-Path $legacyPlayerRoot "desktop"
+            StartMenuDir = Join-Path $legacyPlayerRoot "start-menu"
+            ProfileDir = $legacyPlayerProfile
+            ConfigureOnly = $true
+            NoStart = $true
+            NoAutoStart = $true
+            HeadlessBrowser = $true
+            Role = "all"
+        }
+        & $installScript @legacyPlayerArgs *> $null
+        if ($LASTEXITCODE -ne 0) { throw "Legacy remote Player upgrade with the default integrated role failed." }
+        $legacyPlayerManifestAfter = Read-JsonFile -Path (Join-Path $legacyPlayerInstall "install.json")
+        $legacyPlayerPreferencesAfter = Read-JsonFile -Path (Join-Path $legacyPlayerData "control\runtime-preferences.json")
+        if ($legacyPlayerPreferencesAfter.managerEnabled -ne $false -or
+            $legacyPlayerPreferencesAfter.playerEnabled -ne $true -or
+            $legacyPlayerPreferencesAfter.lanEnabled -ne $true -or
+            $legacyPlayerManifestAfter.mode -ne "lan" -or
+            $legacyPlayerManifestAfter.tlsCertFile -or $legacyPlayerManifestAfter.tlsKeyFile -or
+            $legacyPlayerManifestAfter.managerUrl -ne "https://manager.example" -or
+            -not (Test-PathEqual -Left ([string]$legacyPlayerManifestAfter.managerCaFile) -Right $legacyPlayerCa) -or
+            (Get-EnvValue -EnvFile (Join-Path $legacyPlayerData ".env") -Name "ADMIN_PASSWORD") -ne "legacy-safe-player-password" -or
+            (Get-EnvValue -EnvFile (Join-Path $legacyPlayerData ".env") -Name "SESSION_SECRET") -ne "legacy-player-session-secret" -or
+            (Get-FileHash -LiteralPath $legacyPlayerDatabase -Algorithm SHA256).Hash -ne $legacyPlayerDatabaseHash -or
+            [IO.File]::ReadAllText($legacyPlayerCredentials) -cne "legacy Player credential bytes" -or
+            [IO.File]::ReadAllText($legacyPlayerUpload) -cne "legacy Player upload bytes") {
+            throw "Legacy Player upgrade changed the remote Manager connection, disabled role, credentials, or existing data."
+        }
+        Write-Output "Legacy remote Player upgrade and data-preservation checks passed."
+
         $tokens = $null
         $parseErrors = $null
         $installAst = [Management.Automation.Language.Parser]::ParseFile($installScript, [ref]$tokens, [ref]$parseErrors)
@@ -183,8 +578,8 @@ if (env.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("Windows certif
         $restartFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Test-ServiceRestartRequired" }, $true)
         if (-not $restartFunction) { throw "Manager restart predicate is missing." }
         . ([scriptblock]::Create($restartFunction.Extent.Text))
-        $previousManager = [pscustomobject]@{ role = "manager"; mode = "lan" }
-        $previousIntegratedNode = [pscustomobject]@{ role = "integrated"; mode = "standalone"; nodePath = 'C:\old\node.exe' }
+        $previousManager = [pscustomobject]@{ role = "manager"; runtimeSettingsVersion = 1; mode = "lan" }
+        $previousIntegratedNode = [pscustomobject]@{ role = "integrated"; runtimeSettingsVersion = 1; mode = "standalone"; nodePath = 'C:\old\node.exe' }
         if (-not (Test-ServiceRestartRequired -PreviousConfig $previousIntegratedNode -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'standalone' -RequestedNodePath 'C:\new\node.exe') -or
             (Test-ServiceRestartRequired -PreviousConfig $previousIntegratedNode -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'standalone' -RequestedNodePath 'C:\old\node.exe')) {
             throw 'A changed Node runtime path must restart the existing service; an unchanged path must not.'
@@ -195,14 +590,14 @@ if (env.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("Windows certif
             throw "Service restart predicate did not distinguish Manager mode changes, unchanged mode, and role changes."
         }
         $previousPlayer = [pscustomobject]@{
-            role = "player-host"; mode = "lan"; managerUrl = "https://old-manager.example"; managerCaFile = "C:\old-ca.pem"
+            role = "player-host"; runtimeSettingsVersion = 1; mode = "lan"; managerUrl = "https://old-manager.example"; managerCaFile = "C:\old-ca.pem"
         }
         if (-not (Test-ServiceRestartRequired -PreviousConfig $previousPlayer -RoleWasExplicit $false -RequestedRole "player-host" -RequestedMode "lan" -RequestedManagerUrl "https://new-manager.example" -RequestedManagerCaFile "C:\old-ca.pem") -or
             (Test-ServiceRestartRequired -PreviousConfig $previousPlayer -RoleWasExplicit $false -RequestedRole "player-host" -RequestedMode "lan" -RequestedManagerUrl "https://old-manager.example" -RequestedManagerCaFile "C:\old-ca.pem")) {
             throw "Player Host service restart predicate did not distinguish changed and unchanged Manager URLs when role is inherited."
         }
         $previousLanManager = [pscustomobject]@{
-            role = "manager"; mode = "lan"; managerBaseUrl = "https://manager.example:3000"; tlsCertFile = "C:\old-cert.pem"; tlsKeyFile = "C:\old-key.pem"
+            role = "manager"; runtimeSettingsVersion = 1; mode = "lan"; managerBaseUrl = "https://manager.example:3000"; tlsCertFile = "C:\old-cert.pem"; tlsKeyFile = "C:\old-key.pem"
         }
         if (-not (Test-ServiceRestartRequired -PreviousConfig $previousLanManager -RoleWasExplicit $false -RequestedRole "manager" -RequestedMode "lan" -RequestedTlsCertFile "C:\new-cert.pem" -RequestedTlsKeyFile "C:\old-key.pem" -RequestedManagerBaseUrl "https://manager.example:3000")) {
             throw "Manager service restart predicate did not detect changed TLS identity when role is inherited."
@@ -699,7 +1094,7 @@ try {
             [string]$roleConfig.adminUrl -ne "https://gugak.internal:$port/admin/" -or
             [string]$roleConfig.managerBaseUrl -ne "https://gugak.internal:$port" -or
             $roleConfig.adminAutoOpen.enabled -ne $true) { throw "Manager LAN role mapping/TLS paths/admin URL/autostart are incorrect." }
-        if (@($roleConfig.shortcuts).Count -ne 0 -or @($roleConfig.adminShortcuts).Count -ne 2) { throw "Manager role shortcuts are incorrect." }
+        if (@($roleConfig.shortcuts).Count -ne 2 -or @($roleConfig.adminShortcuts).Count -ne 2) { throw "Manager role settings/admin shortcuts are incorrect." }
         $report.checks.managerLanRoleContract = $true
         $savedManagerPassword = Get-EnvValue -EnvFile (Join-Path $dataDir ".env") -Name "ADMIN_PASSWORD"
         $managerUpgradeWithoutPassword = @{} + $managerRoleCommon
@@ -795,7 +1190,7 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
             -not (Test-PathEqual -Left ([string]$roleConfig.managerCaFile) -Right $caFixture) -or $roleConfig.playerAutoStart -ne $true -or
             $roleConfig.adminAutoOpen.enabled -ne $false -or
             [string]$roleConfig.playerUrl -ne "http://127.0.0.1:43127/player/") { throw "Player Host role/CA/URL/auto-start configuration is incorrect." }
-        if (@($roleConfig.adminShortcuts).Count -ne 0 -or @($roleConfig.shortcuts).Count -ne 2) { throw "Player Host shortcuts are incorrect." }
+        if (@($roleConfig.adminShortcuts).Count -ne 0 -or @($roleConfig.shortcuts).Count -ne 4) { throw "Player Host and settings shortcuts are incorrect." }
         $modeEnvFile = Join-Path $dataDir ".env"
         $modeHost = Get-EnvValue -EnvFile $modeEnvFile -Name "HOST"
         $modePlayerPort = Get-EnvValue -EnvFile $modeEnvFile -Name "GUGAK_PLAYER_HOST_PORT"

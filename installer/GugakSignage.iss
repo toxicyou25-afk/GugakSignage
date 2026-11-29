@@ -28,9 +28,6 @@ SetupLogging=yes
 Uninstallable=yes
 UsePreviousAppDir=yes
 
-[Tasks]
-Name: "firewall"; Description: "Allow local network clients through Windows Firewall"; GroupDescription: "Network:"; Flags: unchecked
-
 [Files]
 Source: "build\payload\app\*"; DestDir: "{app}"; Excludes: "runtime\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "build\payload\app\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist
@@ -53,7 +50,6 @@ Type: files; Name: "{app}\ops\watchdog-launch.vbs"
 var
   DataDirPage: TInputDirWizardPage;
   PortPage: TInputQueryWizardPage;
-  RolePage: TInputOptionWizardPage;
   ModePage: TInputOptionWizardPage;
   TlsPage: TInputQueryWizardPage;
   PlayerLanPage: TInputQueryWizardPage;
@@ -77,18 +73,6 @@ end;
 function ExistingInstallConfigPath(): String;
 begin
   Result := AddBackslash(WizardDirValue) + 'install.json';
-end;
-
-function ExistingRoleIndex(): Integer;
-var
-  Content: AnsiString;
-begin
-  Result := 0;
-  if LoadStringFromFile(ExistingInstallConfigPath, Content) then
-  begin
-    if Pos('"player-host"', String(Content)) > 0 then Result := 2
-    else if Pos('"manager"', String(Content)) > 0 then Result := 1;
-  end;
 end;
 
 function ExistingLanMode(): Boolean;
@@ -124,6 +108,37 @@ begin
   end;
 end;
 
+function ExistingInstallString(Key: String): String;
+var
+  Content: AnsiString;
+  JsonText, Marker: String;
+  StartAt, Cursor: Integer;
+begin
+  Result := '';
+  if not LoadStringFromFile(ExistingInstallConfigPath, Content) then exit;
+  JsonText := String(Content);
+  Marker := '"' + Key + '"';
+  StartAt := Pos(Marker, JsonText);
+  if StartAt = 0 then exit;
+  StartAt := StartAt + Length(Marker);
+  while (StartAt <= Length(JsonText)) and ((JsonText[StartAt] = ' ') or (JsonText[StartAt] = #9) or (JsonText[StartAt] = ':')) do StartAt := StartAt + 1;
+  if (StartAt > Length(JsonText)) or (JsonText[StartAt] <> '"') then exit;
+  Cursor := StartAt + 1;
+  while Cursor <= Length(JsonText) do
+  begin
+    if JsonText[Cursor] = '"' then exit;
+    if (JsonText[Cursor] = '\') and (Cursor < Length(JsonText)) then
+    begin
+      Cursor := Cursor + 1;
+      Result := Result + JsonText[Cursor];
+    end
+    else
+      Result := Result + JsonText[Cursor];
+    Cursor := Cursor + 1;
+  end;
+  Result := '';
+end;
+
 procedure InitializeWizard;
 begin
   DataDirPage := CreateInputDirPage(
@@ -152,35 +167,33 @@ begin
   PortPage.Add('Port:', False);
   PortPage.Values[0] := ExpandConstant('{param:PORT|3000}');
 
-  RolePage := CreateInputOptionPage(PortPage.ID, '설치할 기능', '이 PC에서 무엇을 하시겠습니까?', '한 PC에서 관리와 송출을 함께 하려면 첫 번째를 선택하세요.', True, False);
-  RolePage.Add('한 PC에서 관리와 송출 모두 사용');
-  RolePage.Add('여러 PC를 관리할 관리자 전용');
-  RolePage.Add('관리자 PC에 연결할 재생기 전용');
-  RolePage.SelectedValueIndex := ExistingRoleIndex;
-  if ExpandConstant('{param:ROLE|}') = 'manager' then RolePage.SelectedValueIndex := 1;
-  if ExpandConstant('{param:ROLE|}') = 'player' then RolePage.SelectedValueIndex := 2;
-
-  ModePage := CreateInputOptionPage(RolePage.ID, '연결 방식', '어떻게 사용하시겠습니까?', '한 PC에서 사용하면 단독 실행을 선택하세요. 인증서 준비가 필요하지 않습니다.', True, False);
-  ModePage.Add('단독 실행 (이 PC에서 사용)');
+  ModePage := CreateInputOptionPage(PortPage.ID, '네트워크 연결', 'Manager를 내부망에서 사용할 예정인가요?', '새 설치는 Manager와 Player를 기본으로 함께 시작하며 설정에서 각각 변경할 수 있습니다. LAN을 선택하면 LAN 설정을 적용합니다.', True, False);
+  ModePage.Add('단독 실행 (이 PC에서 사용, 인증서 불필요)');
   ModePage.Add('내부망 연결 (HTTPS 인증서 필요)');
   if ExistingLanMode then ModePage.SelectedValueIndex := 1 else ModePage.SelectedValueIndex := 0;
   if ExpandConstant('{param:MODE|}') = 'lan' then ModePage.SelectedValueIndex := 1;
 
-  TlsPage := CreateInputQueryPage(ModePage.ID, 'Manager TLS files', 'Select existing TLS files', 'The installer requires existing certificate and key files.');
-  TlsPage.Add('Certificate:', False);
-  TlsPage.Add('Private key:', False);
+  TlsPage := CreateInputQueryPage(ModePage.ID, 'LAN connections', 'Configure local Manager TLS or an existing remote Manager', 'For this PC’s Manager, enter certificate, private key, HTTPS base URL, and its existing administrator password. For a Player that connects to another PC, enter that Manager’s HTTPS URL and CA certificate; these connection fields do not select an install role.');
+  TlsPage.Add('Local Manager certificate (leave blank for remote Player only):', False);
+  TlsPage.Add('Local Manager private key:', False);
   TlsPage.Values[0] := ExpandConstant('{param:TLSCERT|}');
+  if TlsPage.Values[0] = '' then TlsPage.Values[0] := ExistingInstallString('tlsCertFile');
   TlsPage.Values[1] := ExpandConstant('{param:TLSKEY|}');
-  TlsPage.Add('Manager HTTPS base URL:', False);
+  if TlsPage.Values[1] = '' then TlsPage.Values[1] := ExistingInstallString('tlsKeyFile');
+  TlsPage.Add('Local Manager HTTPS base URL:', False);
   TlsPage.Values[2] := ExpandConstant('{param:MANAGERBASEURL|}');
   if TlsPage.Values[2] = '' then TlsPage.Values[2] := ExistingManagerBaseUrl;
-  TlsPage.Add('Manager administrator password (not 0000):', True);
+  TlsPage.Add('Local Manager administrator password (not 0000):', True);
   TlsPage.Values[3] := ExpandConstant('{param:ADMINPASSWORD|}');
-  PlayerLanPage := CreateInputQueryPage(ModePage.ID, 'Player Host connection', 'Connect to HTTPS Manager', 'The CA file path is recorded for Player Host TLS trust.');
-  PlayerLanPage.Add('HTTPS Manager URL:', False);
-  PlayerLanPage.Add('CA certificate:', False);
+  PlayerLanPage := CreateInputQueryPage(TlsPage.ID, 'Player Manager connection', 'Connect Player to a Manager', 'Use the local Manager HTTPS URL and certificate for Combined/LAN, or enter an existing remote Manager HTTPS URL and its CA certificate. These settings configure a connection and do not select an install role.');
+  PlayerLanPage.Add('Existing remote Manager HTTPS URL (optional):', False);
   PlayerLanPage.Values[0] := ExpandConstant('{param:MANAGERURL|}');
+  if PlayerLanPage.Values[0] = '' then PlayerLanPage.Values[0] := ExistingInstallString('managerUrl');
+  if PlayerLanPage.Values[0] = '' then PlayerLanPage.Values[0] := TlsPage.Values[2];
+  PlayerLanPage.Add('CA certificate:', False);
   PlayerLanPage.Values[1] := ExpandConstant('{param:MANAGERCA|}');
+  if PlayerLanPage.Values[1] = '' then PlayerLanPage.Values[1] := ExistingInstallString('managerCaFile');
+  if PlayerLanPage.Values[1] = '' then PlayerLanPage.Values[1] := TlsPage.Values[0];
 end;
 
 function ReadExistingDataDir(AppDir: String): String;
@@ -237,9 +250,7 @@ end;
 
 function GetRoleArg(Param: String): String;
 begin
-  if RolePage.SelectedValueIndex = 1 then Result := 'manager'
-  else if RolePage.SelectedValueIndex = 2 then Result := 'player'
-  else Result := 'all';
+  Result := 'all';
 end;
 
 function GetModeArg(Param: String): String;
@@ -267,22 +278,11 @@ begin
   Result := (Authority <> '') and (Pos(' ', Authority) = 0);
 end;
 
-function RoleSelectionChanged(): Boolean;
-begin
-  Result := (ExpandConstant('{param:ROLE|}') <> '') or (RolePage.SelectedValueIndex <> ExistingRoleIndex);
-end;
-
-function ModeSelectionChanged(): Boolean;
-begin
-  Result := (ExpandConstant('{param:MODE|}') <> '') or
-    ((ModePage.SelectedValueIndex = 1) <> ExistingLanMode);
-end;
-
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
-  if (PageID = TlsPage.ID) and ((GetRoleArg('') <> 'manager') or (GetModeArg('') <> 'lan')) then Result := True;
-  if (PageID = PlayerLanPage.ID) and ((GetRoleArg('') <> 'player') or (GetModeArg('') <> 'lan')) then Result := True;
+  if (PageID = TlsPage.ID) and (GetModeArg('') <> 'lan') then Result := True;
+  if (PageID = PlayerLanPage.ID) and (GetModeArg('') <> 'lan') then Result := True;
 end;
 
 function GetTaskName(Param: String): String;
@@ -419,7 +419,7 @@ var
   ResultCode: Integer;
 begin
   Parameters := '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\tools\install.ps1') +
-    '" -ConfigureOnly -InstallDir "' + ExpandConstant('{app}') +
+    '" -ConfigureOnly -ForceServiceRestart -InstallDir "' + ExpandConstant('{app}') +
     '" -DataDir "' + GetDataDir('') +
     '" -Port ' + GetPort('') +
     ' -TaskName "' + GetTaskName('') +
@@ -428,23 +428,20 @@ begin
     '" -ProfileDir "' + GetProfileDir('') + '"' +
     ' -NodePath "' + ExpandConstant('{app}\runtime\node-v24.22.3-win-x64\node.exe') + '"' +
     GetDataDirChangeFlag('') + GetNoStartFlag('') + GetHeadlessFlag('');
-  if RoleSelectionChanged or ModeSelectionChanged then
-    Parameters := Parameters + ' -Role "' + GetRoleArg('') + '" -Mode "' + GetModeArg('') + '"';
+  Parameters := Parameters + ' -Role "' + GetRoleArg('') + '" -Mode "' + GetModeArg('') + '"';
   AdminSecretFile := '';
   try
-    if (GetRoleArg('') = 'manager') and (GetModeArg('') = 'lan') then
+    if GetModeArg('') = 'lan' then
     begin
-      Parameters := Parameters + ' -TlsCertFile "' + TlsPage.Values[0] + '" -TlsKeyFile "' + TlsPage.Values[1] + '" -ManagerBaseUrl "' + TlsPage.Values[2] + '"';
+      Parameters := Parameters + ' -ManagerUrl "' + PlayerLanPage.Values[0] + '" -ManagerCaFile "' + PlayerLanPage.Values[1] + '"';
+      if (Trim(TlsPage.Values[0]) <> '') and (Trim(TlsPage.Values[1]) <> '') then
+        Parameters := Parameters + ' -TlsCertFile "' + TlsPage.Values[0] + '" -TlsKeyFile "' + TlsPage.Values[1] + '" -ManagerBaseUrl "' + TlsPage.Values[2] + '"';
       if TlsPage.Values[3] <> '' then
       begin
         AdminSecretFile := CreateAdminSecretFile(TlsPage.Values[3]);
         Parameters := Parameters + ' -AdminPasswordFile "' + AdminSecretFile + '"';
       end;
     end;
-    if (GetRoleArg('') = 'player') and (GetModeArg('') = 'lan') then
-      Parameters := Parameters + ' -ManagerUrl "' + PlayerLanPage.Values[0] + '" -ManagerCaFile "' + PlayerLanPage.Values[1] + '"';
-    if WizardIsTaskSelected('firewall') then
-      Parameters := Parameters + ' -OpenFirewall';
     if (not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Parameters,
         ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
     begin
@@ -496,12 +493,8 @@ begin
     else if not DataDirWasSpecified then
       DataDirPage.Values[0] := GetDefaultDataDir;
   end;
-  if (CurPageID = wpSelectDir) and (not WizardSilent) then
-  begin
-    if ExpandConstant('{param:ROLE|}') = 'manager' then RolePage.SelectedValueIndex := 1
-    else if ExpandConstant('{param:ROLE|}') = 'player' then RolePage.SelectedValueIndex := 2;
-    if ExpandConstant('{param:MODE|}') = 'lan' then ModePage.SelectedValueIndex := 1;
-  end;
+  if (CurPageID = wpSelectDir) and (not WizardSilent) and (ExpandConstant('{param:MODE|}') = 'lan') then
+    ModePage.SelectedValueIndex := 1;
   if CurPageID = PortPage.ID then
   begin
     PortNumber := StrToIntDef(PortPage.Values[0], 0);
@@ -511,33 +504,28 @@ begin
       Result := False;
     end;
   end;
-  if (CurPageID = ModePage.ID) and (RolePage.SelectedValueIndex = 0) and (ModePage.SelectedValueIndex = 1) then
+  if (CurPageID = TlsPage.ID) and (ModePage.SelectedValueIndex = 1) then
   begin
-    MsgBox('한 PC에서 관리와 송출을 함께 사용하려면 단독 실행을 선택해 주세요.', mbError, MB_OK);
-    Result := False;
-  end;
-  if (CurPageID = ModePage.ID) and (RolePage.SelectedValueIndex = 2) and (ModePage.SelectedValueIndex = 0) then
-  begin
-    MsgBox('재생기 전용 설치에는 내부망 연결과 관리자 PC의 HTTPS 주소가 필요합니다.', mbError, MB_OK);
-    Result := False;
-  end;
-  if (CurPageID = TlsPage.ID) and (RolePage.SelectedValueIndex = 1) and (ModePage.SelectedValueIndex = 1) then
-  begin
-    ManagerUrlText := Lowercase(Trim(TlsPage.Values[2]));
-    if (not FileExists(TlsPage.Values[0])) or (not FileExists(TlsPage.Values[1])) or
-       (not IsHttpsBaseUrl(TlsPage.Values[2])) or (Trim(TlsPage.Values[3]) = '') or
-       (Trim(TlsPage.Values[3]) = '0000') then
+    if ((Trim(TlsPage.Values[0]) = '') <> (Trim(TlsPage.Values[1]) = '')) or
+       ((Trim(TlsPage.Values[0]) <> '') and
+        ((not FileExists(TlsPage.Values[0])) or (not FileExists(TlsPage.Values[1])) or
+         (not IsHttpsBaseUrl(TlsPage.Values[2])) or (Trim(TlsPage.Values[3]) = '') or
+         (Trim(TlsPage.Values[3]) = '0000'))) then
     begin
-      MsgBox('Select existing TLS certificate and key files, enter a valid HTTPS base URL, and choose a nonblank administrator password other than 0000.', mbError, MB_OK);
+      MsgBox('For local Manager TLS, provide both existing certificate and key files, a valid HTTPS base URL, and a non-0000 administrator password. Leave both files blank for remote Player-only setup.', mbError, MB_OK);
       Result := False;
     end;
   end;
-  if (CurPageID = PlayerLanPage.ID) and (RolePage.SelectedValueIndex = 2) and (ModePage.SelectedValueIndex = 1) then
+  if (CurPageID = PlayerLanPage.ID) and (ModePage.SelectedValueIndex = 1) then
   begin
+    if (Trim(PlayerLanPage.Values[0]) = '') and (Trim(TlsPage.Values[2]) <> '') then
+      PlayerLanPage.Values[0] := TlsPage.Values[2];
+    if (Trim(PlayerLanPage.Values[1]) = '') and (Trim(TlsPage.Values[0]) <> '') then
+      PlayerLanPage.Values[1] := TlsPage.Values[0];
     ManagerUrlText := Lowercase(Trim(PlayerLanPage.Values[0]));
-    if (Copy(ManagerUrlText, 1, 8) <> 'https://') or (not FileExists(PlayerLanPage.Values[1])) then
+    if (not IsHttpsBaseUrl(PlayerLanPage.Values[0])) or (not FileExists(PlayerLanPage.Values[1])) then
     begin
-      MsgBox('Enter an HTTPS Manager URL and select an existing CA certificate file.', mbError, MB_OK);
+      MsgBox('Enter an HTTPS Manager URL and select its existing CA certificate. For Combined/LAN, the local Manager URL and certificate can be used.', mbError, MB_OK);
       Result := False;
     end;
   end;

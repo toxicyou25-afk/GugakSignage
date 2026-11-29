@@ -77,16 +77,33 @@ function Write-Step {
     if (-not $Quiet) { Write-Host "[GugakSignage] $Message" }
 }
 
+function Test-SettingsShortcutOwnedByInstall {
+    param([Parameter(Mandatory = $true)][string]$ShortcutPath, [Parameter(Mandatory = $true)][string]$InstallDir)
+    if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) { return $true }
+    $targetPath = [GugakShortcutNative]::GetTargetPath($ShortcutPath)
+    $arguments = [GugakShortcutNative]::GetArguments($ShortcutPath).Trim()
+    $workingDirectory = [GugakShortcutNative]::GetWorkingDirectory($ShortcutPath)
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $settingsScript = Join-Path $InstallDir 'ops\open-settings.ps1'
+    $expectedArguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $settingsScript + '"'
+    return ((Test-PathEqual -Left $targetPath -Right $powershell) -and
+        [string]::Equals($arguments, $expectedArguments, [StringComparison]::OrdinalIgnoreCase) -and
+        (Test-PathEqual -Left $workingDirectory -Right $InstallDir))
+}
+
 function Remove-ExactShortcut {
     param([string]$ShortcutPath)
     if (-not $ShortcutPath) { return }
     $fullPath = [IO.Path]::GetFullPath($ShortcutPath)
     $fileName = [IO.Path]::GetFileName($fullPath)
     $isAdminShortcut = $fileName -in @("GugakSignage 관리자.lnk", "열린안내판 관리자.lnk")
-    if ($fileName -notin @("GugakSignage.lnk", "열린안내판.lnk", "열린안내판 재생기.lnk") -and -not $isAdminShortcut) { return }
+    $isSettingsShortcut = $fileName -in @("열린안내판 설정.lnk", "GugakSignage Settings.lnk")
+    if ($fileName -notin @("GugakSignage.lnk", "열린안내판.lnk", "열린안내판 재생기.lnk") -and -not $isAdminShortcut -and -not $isSettingsShortcut) { return }
     if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) { return }
     $owned = if ($isAdminShortcut) {
         Test-AdminShortcutOwnedByInstall -ShortcutPath $fullPath -InstallDir $installDir
+    } elseif ($isSettingsShortcut) {
+        Test-SettingsShortcutOwnedByInstall -ShortcutPath $fullPath -InstallDir $installDir
     } else {
         Test-ShortcutOwnedByInstall -ShortcutPath $fullPath -InstallDir $installDir
     }

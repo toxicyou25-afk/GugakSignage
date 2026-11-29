@@ -41,14 +41,14 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   }
   const role = roleValue as GugakRole;
   const mode = modeValue as GugakMode;
-  if (role === 'all' && mode !== 'standalone') throw new Error('GUGAK_ROLE=all only supports GUGAK_MODE=standalone.');
+  if (role === 'all' && mode === 'central') throw new Error('GUGAK_ROLE=all does not support central mode.');
   const host = process.env.HOST || '0.0.0.0';
   if (role === 'manager' && mode === 'standalone' && !isLoopbackHost(host)) {
     throw new Error('Standalone Manager mode requires HOST to be a loopback address.');
   }
   const tlsCertFile = process.env.GUGAK_TLS_CERT_FILE ? path.resolve(process.env.GUGAK_TLS_CERT_FILE) : undefined;
   const tlsKeyFile = process.env.GUGAK_TLS_KEY_FILE ? path.resolve(process.env.GUGAK_TLS_KEY_FILE) : undefined;
-  if (role === 'manager' && mode !== 'standalone' && (!tlsCertFile || !tlsKeyFile)) {
+  if (role !== 'player' && mode !== 'standalone' && (!tlsCertFile || !tlsKeyFile)) {
     throw new Error('Manager LAN and central modes require GUGAK_TLS_CERT_FILE and GUGAK_TLS_KEY_FILE for HTTPS.');
   }
   const rootDir = path.resolve(process.cwd());
