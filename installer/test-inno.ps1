@@ -548,6 +548,9 @@ try {
     if ($installLog) { Sanitize-File -Source $installLog.FullName -Destination (Join-Path $evidenceDir "inno-postinstall-run.txt") }
     if ($uninstallLog) { Sanitize-File -Source $uninstallLog.FullName -Destination (Join-Path $evidenceDir "inno-uninstallscript-run.txt") }
     Sanitize-InnoLog -Source $installerLog -Destination (Join-Path $evidenceDir "inno-setup-log.txt")
+    if ($liveUpgradeLog) {
+        Sanitize-InnoLog -Source $liveUpgradeLog -Destination (Join-Path $evidenceDir "inno-live-runtime-upgrade-log.txt")
+    }
     Sanitize-InnoLog -Source $upgradeLog -Destination (Join-Path $evidenceDir "inno-upgrade-log.txt")
     Sanitize-InnoLog -Source $conflictLog -Destination (Join-Path $evidenceDir "inno-conflict-log.txt")
     Sanitize-InnoLog -Source $reupgradeLog -Destination (Join-Path $evidenceDir "inno-same-version-reupgrade-log.txt")
