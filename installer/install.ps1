@@ -1149,7 +1149,11 @@ try {
         Set-EnvSetting -Path $envFile -Name "GUGAK_TLS_KEY_FILE" -Value $TlsKeyFile
         Set-EnvSetting -Path $envFile -Name "GUGAK_MANAGER_BASE_URL" -Value $ManagerBaseUrl
     } elseif ($Role -in @("all", "manager") -and $Mode -eq "standalone") {
-        Set-EnvSetting -Path $envFile -Name "HOST" -Value "127.0.0.1"
+        $existingHost = Get-EnvValue -EnvFile $envFile -Name "HOST"
+        # An omitted HOST already defaults to loopback; preserve legacy .env bytes unless it exposes a wider listener.
+        if (-not [string]::IsNullOrWhiteSpace($existingHost) -and $existingHost -notin @("127.0.0.1", "localhost", "::1")) {
+            Set-EnvSetting -Path $envFile -Name "HOST" -Value "127.0.0.1"
+        }
     } elseif ($Role -eq "player") {
         Set-EnvSetting -Path $envFile -Name "HOST" -Value "127.0.0.1"
         Set-EnvSetting -Path $envFile -Name "GUGAK_PLAYER_HOST_PORT" -Value "43127"
