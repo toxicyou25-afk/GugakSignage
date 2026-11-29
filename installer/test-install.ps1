@@ -536,7 +536,7 @@ if (env.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("Windows certif
             adminShortcuts = @()
         }
         [IO.File]::WriteAllText((Join-Path $legacyPlayerInstall "install.json"), ($legacyPlayerManifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
-        [IO.File]::WriteAllText((Join-Path $legacyPlayerData ".env"), "ADMIN_PASSWORD=legacy-safe-player-password`nSESSION_SECRET=legacy-player-session-secret`nPORT=3000`n", [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $legacyPlayerData ".env"), "SESSION_SECRET=legacy-player-session-secret`nPORT=3000`n", [Text.UTF8Encoding]::new($false))
         $legacyPlayerArgs = @{
             SourceDir = $repoRoot
             InstallDir = $legacyPlayerInstall
@@ -563,7 +563,7 @@ if (env.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("Windows certif
             $legacyPlayerManifestAfter.tlsCertFile -or $legacyPlayerManifestAfter.tlsKeyFile -or
             $legacyPlayerManifestAfter.managerUrl -ne "https://manager.example" -or
             -not (Test-PathEqual -Left ([string]$legacyPlayerManifestAfter.managerCaFile) -Right $legacyPlayerCa) -or
-            (Get-EnvValue -EnvFile (Join-Path $legacyPlayerData ".env") -Name "ADMIN_PASSWORD") -ne "legacy-safe-player-password" -or
+            -not [string]::IsNullOrEmpty((Get-EnvValue -EnvFile (Join-Path $legacyPlayerData ".env") -Name "ADMIN_PASSWORD")) -or
             (Get-EnvValue -EnvFile (Join-Path $legacyPlayerData ".env") -Name "SESSION_SECRET") -ne "legacy-player-session-secret" -or
             (Get-FileHash -LiteralPath $legacyPlayerDatabase -Algorithm SHA256).Hash -ne $legacyPlayerDatabaseHash -or
             [IO.File]::ReadAllText($legacyPlayerCredentials) -cne "legacy Player credential bytes" -or

@@ -789,8 +789,10 @@ $preInstallRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath 
     -EffectiveAutoStartEnabled $false -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
     -DefaultLanEnabled (($networkModeSelected -eq 'lan') -and -not $remotePlayerOnlySetup) -ReadOnly
 $Mode = if ($preInstallRuntimePreferences.lanEnabled) { 'lan' } else { 'standalone' }
+$managerLanSettingsEnabled = [bool]($preInstallRuntimePreferences.managerEnabled -and
+    ($Role -in @('all', 'manager')) -and $Mode -eq 'lan')
 
-if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
+if ($managerLanSettingsEnabled) {
     $bootstrapEnvFile = Join-Path $DataDir ".env"
     if (-not (Test-Path -LiteralPath $bootstrapEnvFile -PathType Leaf)) {
         $legacyBootstrapEnv = Join-Path $InstallDir ".env"
@@ -1078,7 +1080,7 @@ try {
     if (-not (Test-Path -LiteralPath $envFile)) {
         Write-Step "환경 설정과 임의 비밀번호 생성"
         $newEnvAdminPassword = "0000"
-        if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
+        if ($managerLanSettingsEnabled) {
             if ([string]::IsNullOrWhiteSpace($AdminPassword) -and -not $ConfigureOnly) {
                 $AdminPassword = Read-Host "Manager LAN 관리자 비밀번호 (0000 제외)"
             }
@@ -1094,7 +1096,7 @@ try {
             (ConvertTo-EnvSetting -Name "ADMIN_PASSWORD" -Value $newEnvAdminPassword),
             [string]::Concat("SESSION_SECRET=", $sessionSecret),
             [string]::Concat("PORT=", $Port),
-            $(if ($Role -eq "player" -or $Mode -eq "standalone") { "HOST=127.0.0.1" } else { "HOST=0.0.0.0" }),
+            $(if ($managerLanSettingsEnabled) { "HOST=0.0.0.0" } else { "HOST=127.0.0.1" }),
             "GUGAK_ROLE=$Role",
             "GUGAK_MODE=$Mode",
             (ConvertTo-EnvSetting -Name "DATA_DIR" -Value $DataDir),
@@ -1122,7 +1124,7 @@ try {
         } else {
             Write-Step "기존 환경 설정 보존"
         }
-        if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
+        if ($managerLanSettingsEnabled) {
             $existingAdminPassword = Get-EnvValue -EnvFile $envFile -Name "ADMIN_PASSWORD"
             if ([string]::IsNullOrWhiteSpace($existingAdminPassword) -or $existingAdminPassword -eq "0000") {
                 if ([string]::IsNullOrWhiteSpace($AdminPassword) -and -not $ConfigureOnly) {
@@ -1141,7 +1143,7 @@ try {
         Set-EnvSetting -Path $envFile -Name "GUGAK_ROLE" -Value $Role
         Set-EnvSetting -Path $envFile -Name "GUGAK_MODE" -Value $Mode
     }
-    if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
+    if ($managerLanSettingsEnabled) {
         Set-EnvSetting -Path $envFile -Name "HOST" -Value "0.0.0.0"
         Set-EnvSetting -Path $envFile -Name "GUGAK_TLS_CERT_FILE" -Value $TlsCertFile
         Set-EnvSetting -Path $envFile -Name "GUGAK_TLS_KEY_FILE" -Value $TlsKeyFile
@@ -1154,7 +1156,7 @@ try {
         if ($ManagerUrl) { Set-EnvSetting -Path $envFile -Name "GUGAK_MANAGER_URL" -Value $ManagerUrl }
         if ($ManagerCaFile) { Set-EnvSetting -Path $envFile -Name "GUGAK_TLS_CA_FILE" -Value $ManagerCaFile }
     }
-    if ($Role -in @("all", "manager") -and $Mode -eq "lan") {
+    if ($managerLanSettingsEnabled) {
         $managerBaseUri = [Uri]$ManagerBaseUrl
         if ($managerBaseUri.Port -ne $Port) { throw "Manager HTTPS base URL port must match the effective listener port from the preserved .env." }
     }
