@@ -503,6 +503,7 @@ if (env.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("Windows certif
         $legacyPlayerUpload = Join-Path $legacyPlayerData "uploads\legacy-player-upload.marker"
         New-Item -ItemType Directory -Path (Join-Path $legacyPlayerInstall "ops"),$legacyPlayerLogs,(Split-Path -Parent $legacyPlayerCredentials),(Split-Path -Parent $legacyPlayerUpload),$legacyPlayerProfile -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "ops\watchdog.mjs") -Destination (Join-Path $legacyPlayerInstall "ops\watchdog.mjs")
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "ops\install-common.ps1") -Destination (Join-Path $legacyPlayerInstall "ops\install-common.ps1")
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "ops\stop.ps1") -Destination (Join-Path $legacyPlayerInstall "ops\stop.ps1")
         [IO.File]::WriteAllText($legacyPlayerCa, "legacy remote Manager CA", [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText($legacyPlayerDatabase, "legacy database bytes", [Text.UTF8Encoding]::new($false))
