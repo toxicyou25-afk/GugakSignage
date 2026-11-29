@@ -1,4 +1,4 @@
-﻿; SPDX-License-Identifier: Apache-2.0
+; SPDX-License-Identifier: Apache-2.0
 ; Build installer\build\payload with build-installer.ps1 before compiling.
 
 #define MyAppName "열린안내판"
@@ -151,17 +151,17 @@ begin
   PortPage.Add('Port:', False);
   PortPage.Values[0] := ExpandConstant('{param:PORT|3000}');
 
-  RolePage := CreateInputOptionPage(PortPage.ID, 'Installation role', 'Choose services', 'Integrated mode preserves the legacy installation.', True, False);
-  RolePage.Add('Integrated Manager and Player');
-  RolePage.Add('Manager only');
-  RolePage.Add('Player Host only');
+  RolePage := CreateInputOptionPage(PortPage.ID, '설치할 기능', '이 PC에서 무엇을 하시겠습니까?', '한 PC에서 관리와 송출을 함께 하려면 첫 번째를 선택하세요.', True, False);
+  RolePage.Add('한 PC에서 관리와 송출 모두 사용');
+  RolePage.Add('여러 PC를 관리할 관리자 전용');
+  RolePage.Add('관리자 PC에 연결할 재생기 전용');
   RolePage.SelectedValueIndex := ExistingRoleIndex;
   if ExpandConstant('{param:ROLE|}') = 'manager' then RolePage.SelectedValueIndex := 1;
   if ExpandConstant('{param:ROLE|}') = 'player' then RolePage.SelectedValueIndex := 2;
 
-  ModePage := CreateInputOptionPage(RolePage.ID, 'Network mode', 'Choose network mode', 'LAN HTTP is not supported. LAN connections use HTTPS.', True, False);
-  ModePage.Add('Standalone');
-  ModePage.Add('LAN (HTTPS)');
+  ModePage := CreateInputOptionPage(RolePage.ID, '연결 방식', '어떻게 사용하시겠습니까?', '한 PC에서 사용하면 단독 실행을 선택하세요. 인증서 준비가 필요하지 않습니다.', True, False);
+  ModePage.Add('단독 실행 (이 PC에서 사용)');
+  ModePage.Add('내부망 연결 (HTTPS 인증서 필요)');
   if ExistingLanMode then ModePage.SelectedValueIndex := 1 else ModePage.SelectedValueIndex := 0;
   if ExpandConstant('{param:MODE|}') = 'lan' then ModePage.SelectedValueIndex := 1;
 
@@ -531,12 +531,12 @@ begin
   end;
   if (CurPageID = ModePage.ID) and (RolePage.SelectedValueIndex = 0) and (ModePage.SelectedValueIndex = 1) then
   begin
-    MsgBox('Integrated mode supports Standalone only.', mbError, MB_OK);
+    MsgBox('한 PC에서 관리와 송출을 함께 사용하려면 단독 실행을 선택해 주세요.', mbError, MB_OK);
     Result := False;
   end;
   if (CurPageID = ModePage.ID) and (RolePage.SelectedValueIndex = 2) and (ModePage.SelectedValueIndex = 0) then
   begin
-    MsgBox('Player Host installs require LAN mode and an HTTPS Manager URL.', mbError, MB_OK);
+    MsgBox('재생기 전용 설치에는 내부망 연결과 관리자 PC의 HTTPS 주소가 필요합니다.', mbError, MB_OK);
     Result := False;
   end;
   if (CurPageID = TlsPage.ID) and (RolePage.SelectedValueIndex = 1) and (ModePage.SelectedValueIndex = 1) then
@@ -598,3 +598,4 @@ begin
     Result := False;
   end;
 end;
+
