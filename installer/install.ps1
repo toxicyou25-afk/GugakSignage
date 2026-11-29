@@ -135,9 +135,14 @@ function Test-ServiceRestartRequired {
         [string]$RequestedManagerCaFile = "",
         [string]$RequestedTlsCertFile = "",
         [string]$RequestedTlsKeyFile = "",
-        [string]$RequestedManagerBaseUrl = ""
+        [string]$RequestedManagerBaseUrl = "",
+        [string]$RequestedNodePath = ""
     )
     if (-not $PreviousConfig) { return $false }
+    if ($RequestedNodePath -and
+        -not [string]::Equals([string]$PreviousConfig.nodePath, $RequestedNodePath, [StringComparison]::OrdinalIgnoreCase)) {
+        return $true
+    }
     if ($RoleWasExplicit -and [string]$PreviousConfig.role -ne $RequestedRole) { return $true }
     if ($RequestedRole -eq "manager") {
         if ([string]$PreviousConfig.mode -ne $RequestedMode) { return $true }
@@ -579,9 +584,16 @@ if ($DesktopDir -or $StartMenuDir -or $previousShortcuts.Count -lt 2) {
     }
 }
 
+$bundledInstallNode = Join-Path $InstallDir 'runtime\node-v24.22.3-win-x64\node.exe'
+if ($previousConfig -and $NodePath -and
+    (Test-PathEqual -Left $NodePath -Right $bundledInstallNode) -and
+    $previousConfig.nodePath -and (Test-Path -LiteralPath ([string]$previousConfig.nodePath) -PathType Leaf)) {
+    # Preserve existing executable-scoped firewall rules and running service identity.
+    $NodePath = [string]$previousConfig.nodePath
+}
 $roleChanged = $previousConfig -and $roleExplicit -and ([string]$previousConfig.role -ne $watchdogRole)
 $serviceRestartRequired = Test-ServiceRestartRequired -PreviousConfig $previousConfig -RoleWasExplicit $roleExplicit -RequestedRole $watchdogRole -RequestedMode $Mode `
-    -RequestedManagerUrl $ManagerUrl -RequestedManagerCaFile $ManagerCaFile -RequestedTlsCertFile $TlsCertFile -RequestedTlsKeyFile $TlsKeyFile -RequestedManagerBaseUrl $ManagerBaseUrl
+    -RequestedManagerUrl $ManagerUrl -RequestedManagerCaFile $ManagerCaFile -RequestedTlsCertFile $TlsCertFile -RequestedTlsKeyFile $TlsKeyFile -RequestedManagerBaseUrl $ManagerBaseUrl -RequestedNodePath $NodePath
 if ($roleChanged -and $dataDirChanged) { throw "Role changes cannot be combined with a data-folder change." }
 if ($Role -eq "manager") { $shortcutPaths = @(); $adminShortcutPaths = @($adminShortcutPaths) }
 if ($Role -eq "player") {
@@ -639,6 +651,14 @@ try {
         $NodePath = $nodeCommand.Source
     }
     $NodePath = (Resolve-Path -LiteralPath $NodePath).Path
+    $bundledNodePath = Join-Path $InstallDir 'runtime\node-v24.22.3-win-x64\node.exe'
+    if (Test-PathEqual -Left $NodePath -Right $bundledNodePath) {
+        $bundledLicense = Join-Path (Split-Path -Parent $bundledNodePath) 'LICENSE'
+        if ((Get-FileHash -LiteralPath $bundledNodePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne '86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6' -or
+            (Get-FileHash -LiteralPath $bundledLicense -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ed34dd8e3f0a78dbaf00d0444ce8e285b015b765379c2e17880455f70370f8e9') {
+            throw '설치된 Node.js 실행 파일 또는 라이선스가 패키지와 다릅니다.'
+        }
+    }
     $nodeVersion = (& $NodePath --version).Trim()
     $nodeMajor = [int](($nodeVersion.TrimStart("v") -split "\.")[0])
     if ($nodeMajor -lt 24) {

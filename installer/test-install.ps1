@@ -184,6 +184,11 @@ if (env.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("Windows certif
         if (-not $restartFunction) { throw "Manager restart predicate is missing." }
         . ([scriptblock]::Create($restartFunction.Extent.Text))
         $previousManager = [pscustomobject]@{ role = "manager"; mode = "lan" }
+        $previousIntegratedNode = [pscustomobject]@{ role = "integrated"; mode = "standalone"; nodePath = 'C:\old\node.exe' }
+        if (-not (Test-ServiceRestartRequired -PreviousConfig $previousIntegratedNode -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'standalone' -RequestedNodePath 'C:\new\node.exe') -or
+            (Test-ServiceRestartRequired -PreviousConfig $previousIntegratedNode -RoleWasExplicit $false -RequestedRole 'integrated' -RequestedMode 'standalone' -RequestedNodePath 'C:\old\node.exe')) {
+            throw 'A changed Node runtime path must restart the existing service; an unchanged path must not.'
+        }
         if (-not (Test-ServiceRestartRequired $previousManager $true "manager" "standalone") -or
             (Test-ServiceRestartRequired $previousManager $true "manager" "lan") -or
             -not (Test-ServiceRestartRequired $previousManager $true "player-host" "lan")) {

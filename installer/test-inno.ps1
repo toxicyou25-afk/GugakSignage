@@ -224,10 +224,28 @@ New-Item -ItemType Directory -Path $isolatedLocalAppData -Force | Out-Null
 $env:LOCALAPPDATA = $isolatedLocalAppData
 try {
     $installArguments = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /HEADLESS=1 /DIR="' + $installDir + '" /DATADIR="' + $dataDir + '" /PORT=' + $port + ' /WATCHDOGTASK="' + $taskName + '" /DESKTOPDIR="' + $desktopDir + '" /STARTMENUDIR="' + $startMenuDir + '" /PLAYERPROFILE="' + $profileDir + '" /LOG="' + $installerLog + '"'
-    $installer = Start-Process -FilePath $SetupExe -ArgumentList $installArguments -Wait -PassThru -WindowStyle Hidden
+    $originalPath = $env:PATH
+    try {
+        # Simulate an ordinary Windows PC with no separately installed Node.js.
+        $env:PATH = (Join-Path $env:SystemRoot 'System32') + ';' + $env:SystemRoot
+        $installer = Start-Process -FilePath $SetupExe -ArgumentList $installArguments -Wait -PassThru -WindowStyle Hidden
+    } finally {
+        $env:PATH = $originalPath
+    }
     if ($installer.ExitCode -ne 0) { throw "Inno Setup 설치 실패: exit=$($installer.ExitCode), log=$installerLog" }
     Wait-Until -TimeoutSeconds 30 -Description "Inno 설치 파일" -Condition { Test-Path -LiteralPath (Join-Path $installDir "install.json") }
     $config = Read-JsonFile -Path (Join-Path $installDir "install.json")
+    $runtimeRoot = [IO.Path]::GetFullPath((Join-Path $installDir 'runtime')).TrimEnd('\') + '\'
+    $installedNode = [IO.Path]::GetFullPath([string]$config.nodePath)
+    if (-not $installedNode.StartsWith($runtimeRoot, [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-Path -LiteralPath $installedNode -PathType Leaf)) {
+        throw "설치된 자체 Node.js 실행 파일이 사용되지 않았습니다: $installedNode"
+    }
+    $installedNodeVersion = (& $installedNode --version).Trim()
+    if ($LASTEXITCODE -ne 0 -or $installedNodeVersion -notmatch '^v(2[4-9]|[3-9][0-9])\.') {
+        throw "설치된 Node.js 버전이 지원 범위에 없습니다: $installedNodeVersion"
+    }
+    $report.checks.installWithoutSystemNode = $true
     if ([string]$config.role -ne "integrated" -or [string]$config.setupRole -ne "all" -or [string]$config.mode -ne "standalone") {
         throw "기본 Inno 설치가 legacy integrated/standalone 역할 계약을 기록하지 않았습니다."
     }
@@ -316,6 +334,17 @@ try {
     $report.checks.serverHealthy = $true
     $report.checks.playerRendering = $true
     $report.screenshots = @("docs/install/evidence/player-inno-installed.png")
+
+    $runtimeHashBeforeUpgrade = Get-StableFileHash -Path $installedNode
+    $liveUpgradeLog = Join-Path $testRoot 'inno-live-runtime-upgrade.log'
+    $liveUpgradeArguments = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOSTART=1 /HEADLESS=1 /DIR="' + $installDir + '" /DATADIR="' + $dataDir + '" /PORT=' + $port + ' /WATCHDOGTASK="' + $taskName + '" /DESKTOPDIR="' + $desktopDir + '" /STARTMENUDIR="' + $startMenuDir + '" /PLAYERPROFILE="' + $profileDir + '" /LOG="' + $liveUpgradeLog + '"'
+    $liveUpgrade = Start-Process -FilePath $SetupExe -ArgumentList $liveUpgradeArguments -Wait -PassThru -WindowStyle Hidden
+    if ($liveUpgrade.ExitCode -ne 0) { throw "실행 중인 내장 Node 설치 업그레이드 실패: exit=$($liveUpgrade.ExitCode), log=$liveUpgradeLog" }
+    if ((Get-StableFileHash -Path $installedNode) -ne $runtimeHashBeforeUpgrade) {
+        throw '실행 중인 내장 Node 실행 파일이 업그레이드 중 변경되었습니다.'
+    }
+    if (-not (Test-ServerHealth -PortNumber $port)) { throw '실행 중 업그레이드 후 서버 상태를 확인하지 못했습니다.' }
+    $report.checks.liveBundledNodeUpgradePreservesRuntime = $true
 
     $explicitDataDir = Join-Path $testRoot "explicit-data-change"
     $changeLog = Join-Path $testRoot "inno-explicit-data-change.log"

@@ -22,10 +22,15 @@ Windows setup builder:
   https://github.com/jrsoftware/issrc/blob/is-6_7_3/license.txt. The Inno Setup
   compiler is a build tool and is not included in the installed application.
 
-External runtime prerequisites:
-- The Windows installer does not bundle Node.js or Microsoft Edge/Chrome. It
-  requires an existing Node.js 24 or later and a supported browser installed by
-  the operator; the application package does not redistribute those executables.
+Windows runtime:
+- Node.js 24.22.3 for Windows x64 is distributed with the application. The
+  upstream copyright, permission notices and third-party license texts are
+  provided in runtime/node-v24.22.3-win-x64/LICENSE. The official archive is
+  https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip and its SHA-256 is
+  e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f.
+- Microsoft Edge or Chrome remains an external runtime prerequisite and is not
+  redistributed with the application. The PowerShell installer still requires
+  a separately available Node.js 24 or later.
 
 Sample media:
 - "Big Buck Bunny" excerpt (seed/sample-video.mp4), Copyright 2008 Blender
