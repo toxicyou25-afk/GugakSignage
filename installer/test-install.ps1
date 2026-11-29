@@ -1250,7 +1250,13 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
     & $installScript @liveIntegratedRoleArgs 2>&1 | Tee-Object -Variable liveIntegratedRoleLines | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Player Host 역할에서 통합 역할로 되돌리지 못했습니다." }
     Wait-Until -TimeoutSeconds 60 -Description "role-change integrated Manager health" -Condition { Test-ServerHealth -PortNumber $port }
-    Wait-Until -TimeoutSeconds 20 -Description "role-change Player Host shutdown" -Condition { -not (Test-PlayerHostHealth) }
+    Wait-Until -TimeoutSeconds 60 -Description "role-change integrated Player Host health" -Condition { Test-PlayerHostHealth }
+    $restoredRuntimePreferences = Read-JsonFile -Path (Join-Path $dataDir "control\runtime-preferences.json")
+    if (-not $restoredRuntimePreferences.managerEnabled -or -not $restoredRuntimePreferences.playerEnabled -or
+        $restoredRuntimePreferences.lanEnabled) {
+        throw "Integrated standalone role must keep Manager and Player enabled with LAN disabled."
+    }
+    $report.checks.integratedManagerAndPlayerRemainEnabledAfterRoleRestore = $true
     if ((Get-DatabaseRowCounts -Path $roleDbPath) -ne $liveRoleDbCounts -or
         -not (Test-Path -LiteralPath $roleUploadMarker -PathType Leaf)) {
         throw "실행 중 역할 복원이 데이터베이스나 업로드를 변경했습니다."
