@@ -363,7 +363,9 @@ function Get-OrCreateRuntimePreferences {
         [bool]$DefaultManagerEnabled = $true,
         [bool]$DefaultPlayerEnabled = $true,
         [bool]$DefaultLanEnabled = $false,
-        [switch]$ReadOnly
+        [switch]$ReadOnly,
+        [switch]$NetworkModeWasExplicit,
+        [bool]$RequestedLanEnabled = $false
     )
 
     function Read-ValidatedPreferences {
@@ -393,7 +395,22 @@ function Get-OrCreateRuntimePreferences {
     }
 
     if (Test-Path -LiteralPath $PreferencesPath -PathType Leaf) {
-        return Read-ValidatedPreferences -Path $PreferencesPath
+        $preferences = Read-ValidatedPreferences -Path $PreferencesPath
+        if ($NetworkModeWasExplicit -and $preferences.lanEnabled -ne $RequestedLanEnabled) {
+            $preferences.lanEnabled = $RequestedLanEnabled
+            if (-not $ReadOnly) {
+                $temporary = $PreferencesPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+                $backup = $PreferencesPath + '.' + [guid]::NewGuid().ToString('N') + '.bak'
+                try {
+                    [IO.File]::WriteAllText($temporary, ($preferences | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+                    [IO.File]::Replace($temporary, $PreferencesPath, $backup)
+                } finally {
+                    Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+        return $preferences
     }
     $legacyRole = if ($PreviousConfig -and $PreviousConfig.setupRole) { [string]$PreviousConfig.setupRole } elseif ($PreviousConfig -and $PreviousConfig.role) { [string]$PreviousConfig.role } elseif ($PreviousConfig) { 'integrated' } else { '' }
     switch ($legacyRole) {
@@ -407,7 +424,7 @@ function Get-OrCreateRuntimePreferences {
         version = 1
         managerEnabled = [bool]$managerEnabled
         playerEnabled = [bool]$playerEnabled
-        lanEnabled = if ($PreviousConfig) { [bool]($PreviousConfig.mode -eq 'lan') } else { $DefaultLanEnabled }
+        lanEnabled = if ($NetworkModeWasExplicit) { $RequestedLanEnabled } elseif ($PreviousConfig) { [bool]($PreviousConfig.mode -eq 'lan') } else { $DefaultLanEnabled }
         autoStartEnabled = $EffectiveAutoStartEnabled
     }
     if ($ReadOnly) { return $preferences }
@@ -669,6 +686,7 @@ if ($previousConfig -and $previousConfig.dataDir) {
         -PreviousConfig $previousConfig -EffectiveAutoStartEnabled $priorAutoStartEnabled -ReadOnly
 }
 $roleExplicit = $PSBoundParameters.ContainsKey("Role") -and $Role
+$modeExplicit = $PSBoundParameters.ContainsKey("Mode") -and -not [string]::IsNullOrWhiteSpace($Mode)
 if (-not $roleExplicit) { $Role = "all" }
 if (-not $Mode) { $Mode = if ($previousConfig -and $previousConfig.mode) { [string]$previousConfig.mode } else { "standalone" } }
 $networkModeSelected = $Mode
@@ -782,13 +800,13 @@ $preinstallRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath 
     -PreviousConfig $previousConfig -EffectiveAutoStartEnabled $false `
     -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
     -DefaultLanEnabled ($networkModeSelected -eq 'lan') -ReadOnly
-$effectiveRuntimeMode = if ($preinstallRuntimePreferences.lanEnabled) { 'lan' } else { 'standalone' }
+$effectiveRuntimeMode = if ($modeExplicit) { $networkModeSelected } elseif ($preinstallRuntimePreferences.lanEnabled) { 'lan' } else { 'standalone' }
 
 $preferencesPath = Join-Path $DataDir 'control\runtime-preferences.json'
 $preInstallRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath $preferencesPath -PreviousConfig $previousConfig `
     -EffectiveAutoStartEnabled $false -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
     -DefaultLanEnabled (($networkModeSelected -eq 'lan') -and -not $remotePlayerOnlySetup) -ReadOnly
-$Mode = if ($preInstallRuntimePreferences.lanEnabled) { 'lan' } else { 'standalone' }
+$Mode = if ($modeExplicit) { $networkModeSelected } elseif ($preInstallRuntimePreferences.lanEnabled) { 'lan' } else { 'standalone' }
 $managerLanSettingsEnabled = [bool]($preInstallRuntimePreferences.managerEnabled -and
     ($Role -in @('all', 'manager')) -and $Mode -eq 'lan')
 
@@ -1236,7 +1254,8 @@ try {
     $runtimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath $preferencesPath -PreviousConfig $previousConfig `
         -EffectiveAutoStartEnabled $effectiveTaskEnabled `
         -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
-        -DefaultLanEnabled ($networkModeSelected -eq 'lan')
+        -DefaultLanEnabled ($networkModeSelected -eq 'lan') -NetworkModeWasExplicit:$modeExplicit `
+        -RequestedLanEnabled ($networkModeSelected -eq 'lan')
 
     Register-WatchdogTask
     if ($runtimePreferences.autoStartEnabled) {

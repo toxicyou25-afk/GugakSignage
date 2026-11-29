@@ -119,6 +119,14 @@ if ($LifecycleOnly) {
         if ($remoteOnlyPreferences.managerEnabled -or -not $remoteOnlyPreferences.playerEnabled -or -not $remoteOnlyPreferences.lanEnabled) {
             throw "Explicit remote-only setup must remain separate from ordinary Manager+Player defaults."
         }
+        $explicitModePath = Join-Path $lifecycleRoot "explicit-mode\control\runtime-preferences.json"
+        $explicitModeBefore = Get-OrCreateRuntimePreferences -PreferencesPath $explicitModePath -PreviousConfig $null -EffectiveAutoStartEnabled $true -DefaultManagerEnabled $true -DefaultPlayerEnabled $true -DefaultLanEnabled $false
+        $explicitModeAfter = Get-OrCreateRuntimePreferences -PreferencesPath $explicitModePath -PreviousConfig $null -EffectiveAutoStartEnabled $false -DefaultManagerEnabled $false -DefaultPlayerEnabled $false -DefaultLanEnabled $false -NetworkModeWasExplicit -RequestedLanEnabled $true
+        if (-not $explicitModeBefore.managerEnabled -or -not $explicitModeBefore.playerEnabled -or $explicitModeBefore.lanEnabled -or
+            -not $explicitModeAfter.managerEnabled -or -not $explicitModeAfter.playerEnabled -or -not $explicitModeAfter.lanEnabled -or
+            -not $explicitModeAfter.autoStartEnabled) {
+            throw "An explicit installer LAN choice must update only LAN preference and preserve saved roles and autostart."
+        }
         $remoteCaPath = Join-Path $lifecycleRoot 'remote-ca.pem'
         [IO.File]::WriteAllText($remoteCaPath, 'test-ca', [Text.UTF8Encoding]::new($false))
         if (-not (Resolve-RemotePlayerOnlySetup -LanSelected $true -LocalManagerTlsConfigured $false -SavedPreferences $remoteOnlyPreferences -HasPreviousInstall $true -ManagerUrl 'https://manager.example' -ManagerCaFile $remoteCaPath)) {
@@ -1095,6 +1103,10 @@ try {
             [string]$roleConfig.adminUrl -ne "https://gugak.internal:$port/admin/" -or
             [string]$roleConfig.managerBaseUrl -ne "https://gugak.internal:$port" -or
             $roleConfig.adminAutoOpen.enabled -ne $true) { throw "Manager LAN role mapping/TLS paths/admin URL/autostart are incorrect." }
+        $roleRuntimePreferences = Read-JsonFile -Path (Join-Path $dataDir "control\runtime-preferences.json")
+        if (-not $roleRuntimePreferences.managerEnabled -or -not $roleRuntimePreferences.lanEnabled) {
+            throw "An explicit Manager LAN installer selection was not persisted in runtime preferences."
+        }
         if (@($roleConfig.shortcuts).Count -ne 2 -or @($roleConfig.adminShortcuts).Count -ne 2) { throw "Manager role settings/admin shortcuts are incorrect." }
         $report.checks.managerLanRoleContract = $true
         $savedManagerPassword = Get-EnvValue -EnvFile (Join-Path $dataDir ".env") -Name "ADMIN_PASSWORD"
