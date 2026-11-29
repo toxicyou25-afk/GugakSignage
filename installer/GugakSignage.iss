@@ -207,6 +207,8 @@ begin
     RaiseException('The shared GugakSignage data path resolver returned an incomplete result.');
   if Output[0] = 'ERR' then
     RaiseException(Output[1]);
+  if ResultCode <> 0 then
+    RaiseException('The shared GugakSignage data path resolver failed.');
   if (Output[0] <> 'OK|0') and (Output[0] <> 'OK|1') then
     RaiseException('The shared GugakSignage data path resolver returned an invalid result.');
   DataDirResolutionIsExisting := Output[0] = 'OK|1';
