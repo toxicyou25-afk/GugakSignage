@@ -1738,6 +1738,7 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
     if ($installLog) { Sanitize-Evidence -Source $installLog.FullName -Destination (Join-Path $evidenceDir "installer-run.txt") }
     if ($uninstallLog) { Sanitize-Evidence -Source $uninstallLog.FullName -Destination (Join-Path $evidenceDir "uninstaller-run.txt") }
     Sanitize-Evidence -Source (Join-Path $dataDir "logs\watchdog.log") -Destination (Join-Path $evidenceDir "watchdog-run.txt")
+    Sanitize-Evidence -Source (Join-Path $dataDir "logs\player-host.stderr.log") -Destination (Join-Path $evidenceDir "player-host-error.txt")
     Sanitize-Evidence -Source $rawLog -Destination (Join-Path $evidenceDir "verification-run.txt")
 
     if (-not $KeepTestArtifacts) {
