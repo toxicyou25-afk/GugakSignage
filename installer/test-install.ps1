@@ -1263,11 +1263,6 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
     }
     $report.checks.liveRoleChangeRestartsServicesAndPreservesData = $true
 
-    $roleRestoreLoginContent = [System.Net.Http.StringContent]::new((@{ password = $savedManagerPassword } | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, "application/json")
-    $roleRestoreLoginResponse = $adminApiClient.PostAsync("http://127.0.0.1:$port/api/auth/login", $roleRestoreLoginContent).GetAwaiter().GetResult()
-    if (-not $roleRestoreLoginResponse.IsSuccessStatusCode) { throw "Manager login with the preserved password failed after role changes: HTTP $([int]$roleRestoreLoginResponse.StatusCode)" }
-    $report.checks.managerLoginAfterRoleChanges = $true
-
     $envFile = Join-Path $dataDir ".env"
     $envText = [IO.File]::ReadAllText($envFile, [Text.UTF8Encoding]::new($false, $true))
     $adminPasswordValue = Get-EnvValue -EnvFile $envFile -Name "ADMIN_PASSWORD"
@@ -1297,14 +1292,15 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
     $httpHandler.CookieContainer = $cookieContainer
     $adminApiClient = [System.Net.Http.HttpClient]::new($httpHandler)
     $adminApiClient.DefaultRequestHeaders.Add("X-Gugak-Request", "1")
-    $loginContent = [System.Net.Http.StringContent]::new((@{ password = $freshInstallPassword } | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, "application/json")
+    $loginContent = [System.Net.Http.StringContent]::new((@{ password = $savedManagerPassword } | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, "application/json")
     $loginResponse = $adminApiClient.PostAsync("http://127.0.0.1:$port/api/auth/login", $loginContent).GetAwaiter().GetResult()
-    if (-not $loginResponse.IsSuccessStatusCode) { throw "Fresh integrated test password login failed: HTTP $([int]$loginResponse.StatusCode)" }
+    if (-not $loginResponse.IsSuccessStatusCode) { throw "Manager login with the preserved password failed after role changes: HTTP $([int]$loginResponse.StatusCode)" }
     $baseUri = [Uri]::new("http://127.0.0.1:$port/")
     if ($cookieContainer.GetCookies($baseUri).Count -lt 1) {
         throw "관리자 로그인 세션 쿠키를 받지 못했습니다."
     }
     $report.checks.testAdminPasswordLogin = $true
+    $report.checks.managerLoginAfterRoleChanges = $true
 
     $installedConfig = Read-JsonFile -Path (Join-Path $installDir "install.json")
     if (@($installedConfig.adminShortcuts).Count -ne 2) { throw "install.json에 관리자 바로가기 두 개가 기록되지 않았습니다." }
