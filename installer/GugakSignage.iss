@@ -1,4 +1,4 @@
-; SPDX-License-Identifier: Apache-2.0
+﻿; SPDX-License-Identifier: Apache-2.0
 ; Build installer\build\payload with build-installer.ps1 before compiling.
 
 #define MyAppName "열린안내판"
