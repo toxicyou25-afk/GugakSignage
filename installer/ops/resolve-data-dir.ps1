@@ -15,23 +15,18 @@ $commonPath = $commonCandidates | Where-Object { Test-Path -LiteralPath $_ -Path
 if (-not $commonPath) { throw "install-common.ps1을 찾지 못했습니다." }
 . $commonPath
 
-function ConvertTo-TransportHex {
-    param([AllowEmptyString()][string]$Value)
-    return [BitConverter]::ToString([Text.Encoding]::Unicode.GetBytes($Value)).Replace("-", "")
-}
-
 try {
     $resolved = Resolve-InstallerDataDir -InstallDir $InstallDir -DefaultDataDir $DefaultDataDir
     # Only an install manifest or legacy InstallDir\.env proves a previous
     # installation. A plain default data folder alone must not block a fresh
     # install with an explicit DATADIR.
     $isExisting = [int]$resolved.HasPreviousEvidence
-    $payload = "OK|$(ConvertTo-TransportHex -Value ([string]$resolved.DataDir))|$isExisting"
-    [IO.File]::WriteAllText($OutputFile, $payload, [Text.Encoding]::ASCII)
+    $payload = @("OK|$isExisting", [string]$resolved.DataDir)
+    [IO.File]::WriteAllLines($OutputFile, [string[]]$payload, [Text.UTF8Encoding]::new($true))
     exit 0
 } catch {
-    $payload = "ERR|$(ConvertTo-TransportHex -Value $_.Exception.Message)"
-    [IO.File]::WriteAllText($OutputFile, $payload, [Text.Encoding]::ASCII)
+    $message = $_.Exception.Message -replace '[\r\n]+', ' '
+    [IO.File]::WriteAllLines($OutputFile, [string[]]@('ERR', $message), [Text.UTF8Encoding]::new($true))
     exit 1
 }
 
