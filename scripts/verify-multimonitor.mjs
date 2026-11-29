@@ -907,6 +907,31 @@ try {
   }));
   step('재생기에서 한 PC·4화면 캔버스 표시', report.player);
 
+  const transitionFixture = await player.evaluate(() => {
+    const state = window.__signagePlayer.getState();
+    for (const [displayId, plan] of Object.entries(state.wallPlans)) {
+      if (plan.kind !== 'image' && plan.kind !== 'video') continue;
+      const screen = [...document.querySelectorAll('.wall-screen')]
+        .find((item) => item.dataset.displayId === displayId);
+      const clip = screen?.querySelector('.wall-media-clip');
+      if (!clip) continue;
+      // Reproduce two overlapping predecessors left by rapid transitions.
+      const stale = clip.cloneNode(true);
+      stale.dataset.verifyStaleClip = 'true';
+      clip.parentNode.appendChild(stale);
+      return { displayId, contentId: plan.contentId || plan.imageId };
+    }
+    throw new Error('No media screen for transition recovery verification');
+  });
+  await player.waitForFunction(({ displayId, contentId }) => {
+    const plan = window.__signagePlayer.getState().wallPlans[displayId];
+    return plan && (plan.contentId || plan.imageId) !== contentId;
+  }, transitionFixture, { timeout: 15_000 });
+  await player.waitForTimeout(1_200);
+  const staleClipCount = await player.locator('[data-display-id="' + transitionFixture.displayId + '"] [data-verify-stale-clip]').count();
+  if (staleClipCount !== 0) throw new Error('화면 전환 후 이전 미디어가 남았습니다.');
+  step('겹친 화면 전환의 이전 미디어 정리');
+
   const firstBefore = report.player.wallPlans;
   await player.waitForTimeout(3_300);
   const afterBoundary = await player.evaluate(() => window.__signagePlayer.getState());

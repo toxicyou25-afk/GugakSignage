@@ -2,7 +2,7 @@
 import { buildRenderPlan, wallScreenInput } from '/engine/index.js';
 import { assetIntegrityFingerprint, calculateServerOffsetMs, createCacheReadiness, invalidateCacheReadinessAfterAssetRemoval, manifestContentChecksum, playerMediaHeaders, prepareAssetBatch, promotePreparedManifest, restoreHostManagedMode, selectRegistrationToken, verifyAssetBlob, withPlayerRegistrationLock } from './player-runtime.js';
 
-const PLAYER_SHELL_VERSION = 'v7';
+const PLAYER_SHELL_VERSION = 'v8';
 const SERVICE_WORKER_UPDATE_MS = 15 * 60 * 1000;
 const STORAGE = {
   token: 'signage.player.token',
@@ -685,13 +685,13 @@ function wallUrlFallback(item) {
 }
 
 function mountWallClip(entry, clip, transitionMs) {
-  const previous = entry.canvas.querySelector('.wall-media-clip');
+  const previousClips = [...entry.canvas.querySelectorAll('.wall-media-clip')];
   clip.style.transitionDuration = `${transitionMs}ms`;
   entry.canvas.appendChild(clip);
   requestAnimationFrame(() => {
     requestAnimationFrame(() => clip.classList.add('visible'));
   });
-  if (previous) {
+  for (const previous of previousClips) {
     previous.classList.remove('visible');
     setTimeout(() => previous.remove(), transitionMs + 120);
   }
