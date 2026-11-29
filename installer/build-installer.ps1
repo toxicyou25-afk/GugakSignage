@@ -54,6 +54,45 @@ if (Test-Path -LiteralPath $OutputDir) {
 }
 $payloadApp = Join-Path $OutputDir "payload\app"
 New-Item -ItemType Directory -Path $payloadApp -Force | Out-Null
+$nodeRuntimeVersion = '24.22.3'
+$nodeArchiveSha256 = 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
+$nodeExecutableSha256 = '86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6'
+$nodeLicenseSha256 = 'ed34dd8e3f0a78dbaf00d0444ce8e285b015b765379c2e17880455f70370f8e9'
+$nodeTempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
+$nodeTemp = [IO.Path]::GetFullPath((Join-Path $nodeTempRoot ('gugak-node-build-' + [guid]::NewGuid().ToString('N'))))
+if (-not $nodeTemp.StartsWith($nodeTempRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Node.js 임시 경로가 시스템 임시 폴더 밖에 있습니다.'
+}
+try {
+    New-Item -ItemType Directory -Path $nodeTemp -Force | Out-Null
+    $nodeArchive = Join-Path $nodeTemp 'node.zip'
+    $nodeUrl = "https://nodejs.org/dist/v$nodeRuntimeVersion/node-v$nodeRuntimeVersion-win-x64.zip"
+    Invoke-WebRequest -UseBasicParsing -Uri $nodeUrl -OutFile $nodeArchive
+    if ((Get-FileHash -LiteralPath $nodeArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $nodeArchiveSha256) {
+        throw '공식 Node.js 배포본의 SHA-256이 예상값과 다릅니다.'
+    }
+    Expand-Archive -LiteralPath $nodeArchive -DestinationPath $nodeTemp
+    $nodeSource = Join-Path $nodeTemp "node-v$nodeRuntimeVersion-win-x64"
+    $nodeExecutable = Join-Path $nodeSource 'node.exe'
+    $nodeLicense = Join-Path $nodeSource 'LICENSE'
+    if ((Get-FileHash -LiteralPath $nodeExecutable -Algorithm SHA256).Hash.ToLowerInvariant() -ne $nodeExecutableSha256 -or
+        (Get-FileHash -LiteralPath $nodeLicense -Algorithm SHA256).Hash.ToLowerInvariant() -ne $nodeLicenseSha256) {
+        throw 'Node.js 실행 파일 또는 라이선스 원문의 SHA-256이 예상값과 다릅니다.'
+    }
+    $nodeSignature = Get-AuthenticodeSignature -FilePath $nodeExecutable
+    if ($nodeSignature.Status -ne 'Valid' -or $nodeSignature.SignerCertificate.Subject -notmatch 'CN=OpenJS Foundation(?:,|$)') {
+        throw "공식 Node.js 실행 파일 서명을 확인하지 못했습니다: $($nodeSignature.Status)"
+    }
+    $nodePayload = Join-Path $payloadApp "runtime\node-v$nodeRuntimeVersion-win-x64"
+    New-Item -ItemType Directory -Path $nodePayload -Force | Out-Null
+    Copy-Item -LiteralPath $nodeExecutable, $nodeLicense -Destination $nodePayload
+    if ((Get-FileHash -LiteralPath (Join-Path $nodePayload 'node.exe') -Algorithm SHA256).Hash.ToLowerInvariant() -ne $nodeExecutableSha256 -or
+        (Get-FileHash -LiteralPath (Join-Path $nodePayload 'LICENSE') -Algorithm SHA256).Hash.ToLowerInvariant() -ne $nodeLicenseSha256) {
+        throw 'Windows payload의 Node.js 실행 파일 또는 라이선스가 검증된 배포본과 다릅니다.'
+    }
+} finally {
+    if (Test-Path -LiteralPath $nodeTemp) { Remove-Item -LiteralPath $nodeTemp -Recurse -Force }
+}
 foreach ($directory in @("dist", "public", "poc\packages\engine", "seed")) {
     Copy-DirectoryContents -Source (Join-Path $repoRoot $directory) -Destination (Join-Path $payloadApp $directory)
 }

@@ -56,12 +56,9 @@ try {
     $resolverOutputFile = Join-Path $tempRoot "resolver-output.txt"
     & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "ops\resolve-data-dir.ps1") -InstallDir $legacyApp -DefaultDataDir $defaultData -OutputFile $resolverOutputFile
     if ($LASTEXITCODE -ne 0) { throw "공유 경로 resolver helper가 실패했습니다." }
-    $resolverTransport = [IO.File]::ReadAllText($resolverOutputFile)
-    if ($resolverTransport -notmatch '^OK\|([0-9A-F]+)\|1$') { throw "공유 경로 resolver helper 응답이 잘못되었습니다: $resolverTransport" }
-    $hex = $Matches[1]
-    $bytes = [byte[]]::new($hex.Length / 2)
-    for ($index = 0; $index -lt $bytes.Length; $index++) { $bytes[$index] = [Convert]::ToByte($hex.Substring($index * 2, 2), 16) }
-    $transportDataDir = [Text.Encoding]::Unicode.GetString($bytes)
+    $resolverTransport = [IO.File]::ReadAllLines($resolverOutputFile, [Text.Encoding]::UTF8)
+    if ($resolverTransport.Count -ne 2 -or $resolverTransport[0] -ne 'OK|1') { throw "공유 경로 resolver helper 응답이 잘못되었습니다." }
+    $transportDataDir = $resolverTransport[1]
     if (-not (Test-PathEqual -Left $transportDataDir -Right $legacyData)) { throw "공유 경로 resolver의 Unicode 전달이 잘못되었습니다." }
     $results.innoSharedResolverTransportPreservesUnicode = $true
 
@@ -93,7 +90,7 @@ try {
     $staleResolverOutput = Join-Path $tempRoot "stale-resolver-output.txt"
     & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "ops\resolve-data-dir.ps1") -InstallDir $legacyApp -DefaultDataDir $defaultData -OutputFile $staleResolverOutput
     if ($LASTEXITCODE -eq 0) { throw "stale install.json이 resolver에서 허용되었습니다." }
-    if (-not ([IO.File]::ReadAllText($staleResolverOutput).StartsWith("ERR|"))) { throw "stale resolver가 ERR 응답을 남기지 않았습니다." }
+    if (-not ([IO.File]::ReadAllText($staleResolverOutput).StartsWith("ERR"))) { throw "stale resolver가 ERR 응답을 남기지 않았습니다." }
     $results.staleResolverFailsClosed = $true
 
     $freshDefaultRoot = Join-Path $tempRoot "fresh-default-root"
@@ -107,7 +104,7 @@ try {
     }
     $freshResolverOutput = Join-Path $tempRoot "fresh-resolver-output.txt"
     & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "ops\resolve-data-dir.ps1") -InstallDir (Join-Path $tempRoot "fresh-no-manifest") -DefaultDataDir $freshDefaultData -OutputFile $freshResolverOutput
-    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllText($freshResolverOutput) -notmatch '\|0$') {
+    if ($LASTEXITCODE -ne 0 -or [IO.File]::ReadAllLines($freshResolverOutput, [Text.Encoding]::UTF8)[0] -ne 'OK|0') {
         throw "fresh 기본 데이터 폴더를 기존 설치로 잘못 판정했습니다."
     }
     $results.freshDefaultDataIsNotPreviousEvidence = $true

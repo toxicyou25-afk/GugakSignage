@@ -32,7 +32,8 @@ UsePreviousAppDir=yes
 Name: "firewall"; Description: "Allow local network clients through Windows Firewall"; GroupDescription: "Network:"; Flags: unchecked
 
 [Files]
-Source: "build\payload\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "build\payload\app\*"; DestDir: "{app}"; Excludes: "runtime\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "build\payload\app\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs onlyifdoesntexist
 Source: "ops\*"; DestDir: "{app}\ops"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "ops\install-common.ps1"; DestName: "resolver-common.ps1"; Flags: dontcopy
 Source: "ops\resolve-data-dir.ps1"; DestName: "resolve-data-dir.ps1"; Flags: dontcopy
@@ -182,28 +183,11 @@ begin
   PlayerLanPage.Values[1] := ExpandConstant('{param:MANAGERCA|}');
 end;
 
-function DecodeUtf16Hex(Value: String): String;
-var
-  I, CodeUnit: Integer;
-begin
-  Result := '';
-  if (Length(Value) mod 4) <> 0 then
-    RaiseException('The data path resolver returned invalid Unicode data.');
-  I := 1;
-  while I <= Length(Value) do
-  begin
-    CodeUnit := StrToInt('$' + Copy(Value, I + 2, 2) + Copy(Value, I, 2));
-    Result := Result + Chr(CodeUnit);
-    I := I + 4;
-  end;
-end;
-
 function ReadExistingDataDir(AppDir: String): String;
 var
   ResolverScript, ResolverCommon, OutputFile, Parameters: String;
-  Output: AnsiString;
-  Content, Payload, PathHex, ExistingFlag: String;
-  ResultCode, Separator: Integer;
+  Output: TArrayOfString;
+  ResultCode: Integer;
 begin
   ResolverScript := ExpandConstant('{tmp}\resolve-data-dir.ps1');
   ResolverCommon := ExpandConstant('{tmp}\resolver-common.ps1');
@@ -217,21 +201,18 @@ begin
   if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Parameters,
       ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     RaiseException('Could not start the shared GugakSignage data path resolver.');
-  if not LoadStringFromFile(OutputFile, Output) then
+  if not LoadStringsFromFile(OutputFile, Output) then
     RaiseException('The shared GugakSignage data path resolver did not return a result.');
-  Content := String(Output);
-  if Copy(Content, 1, 4) = 'ERR|' then
-    RaiseException(DecodeUtf16Hex(Copy(Content, 5, Length(Content))));
-  if Copy(Content, 1, 3) <> 'OK|' then
-    RaiseException('The shared GugakSignage data path resolver returned an invalid result.');
-  Payload := Copy(Content, 4, Length(Content));
-  Separator := Pos('|', Payload);
-  if Separator = 0 then
+  if GetArrayLength(Output) <> 2 then
     RaiseException('The shared GugakSignage data path resolver returned an incomplete result.');
-  PathHex := Copy(Payload, 1, Separator - 1);
-  ExistingFlag := Copy(Payload, Separator + 1, Length(Payload));
-  DataDirResolutionIsExisting := ExistingFlag = '1';
-  Result := DecodeUtf16Hex(PathHex);
+  if Output[0] = 'ERR' then
+    RaiseException(Output[1]);
+  if ResultCode <> 0 then
+    RaiseException('The shared GugakSignage data path resolver failed.');
+  if (Output[0] <> 'OK|0') and (Output[0] <> 'OK|1') then
+    RaiseException('The shared GugakSignage data path resolver returned an invalid result.');
+  DataDirResolutionIsExisting := Output[0] = 'OK|1';
+  Result := Output[1];
 end;
 
 function NormalizePathForCompare(Path: String): String;
@@ -445,6 +426,7 @@ begin
     '" -DesktopDir "' + GetDesktopDir('') +
     '" -StartMenuDir "' + GetStartMenuDir('') +
     '" -ProfileDir "' + GetProfileDir('') + '"' +
+    ' -NodePath "' + ExpandConstant('{app}\runtime\node-v24.22.3-win-x64\node.exe') + '"' +
     GetDataDirChangeFlag('') + GetNoStartFlag('') + GetHeadlessFlag('');
   if RoleSelectionChanged or ModeSelectionChanged then
     Parameters := Parameters + ' -Role "' + GetRoleArg('') + '" -Mode "' + GetModeArg('') + '"';
@@ -588,14 +570,7 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
-var
-  ResultCode: Integer;
 begin
   Result := True;
-  if (not Exec(ExpandConstant('{cmd}'), '/C where node.exe >NUL 2>NUL', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
-  begin
-    MsgBox('Node.js 24 or later was not found on PATH. Install Node.js, reopen this installer, and try again.', mbError, MB_OK);
-    Result := False;
-  end;
 end;
 

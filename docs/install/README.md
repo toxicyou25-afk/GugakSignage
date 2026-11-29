@@ -5,12 +5,12 @@
 ## 준비 사항
 
 - Windows 10/11 또는 Windows Server
-- Node.js 24 이상
+- Inno Setup EXE: Node.js가 함께 제공됩니다. PowerShell 설치 패키지: Node.js 24 이상
 - Microsoft Edge 또는 Google Chrome
 - 관리자 권한: Inno Setup 설치, %ProgramFiles% 설치, 방화벽 규칙 생성에 필요
 - 무인 재부팅 운영: Windows 자동 로그인 또는 조직의 키오스크 로그인 정책
 
-설치 프로그램은 Node.js를 자동 설치하지 않습니다. Node.js가 없거나 24 미만이면 명확한 오류를 기록하고 중단합니다.
+Inno Setup EXE는 프로그램 폴더 안의 전용 Node.js를 사용하며 시스템 PATH를 변경하지 않습니다. PowerShell 설치 패키지는 별도로 준비한 Node.js 24 이상을 사용합니다.
 
 ## 설치 방법
 
