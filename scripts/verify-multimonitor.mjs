@@ -826,6 +826,14 @@ try {
   try { screenSaveBody = await screenSaveResponse.json(); } catch { screenSaveBody = null; }
   const screenSaveRequestBody = screenSaveRequest.postDataJSON();
   report.screenSave = { status: screenSaveResponse.status(), requestBody: screenSaveRequestBody, body: screenSaveBody };
+  if (screenSaveRequestBody?.playlistId !== playlist.urlPlaylistId) {
+    report.screenSaveFailureState = {
+      expectedPlaylistId: playlist.urlPlaylistId,
+      selectedPlaylistBeforeSave,
+      requestBody: screenSaveRequestBody,
+    };
+    throw new Error(`화면 저장 요청이 선택된 재생목록 ID를 보내지 않았습니다: ${JSON.stringify(report.screenSaveFailureState)}`);
+  }
   if (!screenSaveResponse.ok()) {
     throw new Error(`화면 배정 저장 API가 실패했습니다: ${screenSaveResponse.status()} ${JSON.stringify(screenSaveBody)}`);
   }
