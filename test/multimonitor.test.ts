@@ -871,13 +871,32 @@ test('장소·4모니터·화면별 배정·미리보기·불변 게시 흐름',
     assert.equal(remoteTargets.status, 200, JSON.stringify(remoteTargets.body));
     assert.deepEqual(remoteTargets.body.screenTargets, [{ displayId: displays[1].id, nativeMonitorId: 'MONITOR\\REMOTE-PRIMARY' }]);
     run(db, 'UPDATE displays SET device_id = ?, native_monitor_id = NULL WHERE id = ?', secondDevice.body.device.id, displays[0].id);
+    const partialRemotePublished = await request(`/api/groups/${groupId}/publish`, { method: 'POST' });
+    assert.equal(partialRemotePublished.status, 200, JSON.stringify(partialRemotePublished.body));
     const partialRemoteTargets = await request('/api/player/screen-targets', { token: secondRegistration.body.token });
-    assert.deepEqual(partialRemoteTargets.body.screenTargets, remoteTargets.body.screenTargets);
+    assert.deepEqual(partialRemoteTargets.body.screenTargets, [{ displayId: displays[1].id, nativeMonitorId: 'MONITOR\\REMOTE-PRIMARY' }]);
     run(db, 'UPDATE displays SET enabled = 0 WHERE id = ?', displays[0].id);
     const disabledRemoteTargets = await request('/api/player/screen-targets', { token: secondRegistration.body.token });
-    assert.deepEqual(disabledRemoteTargets.body.screenTargets, remoteTargets.body.screenTargets);
+    assert.deepEqual(disabledRemoteTargets.body.screenTargets, [{ displayId: displays[1].id, nativeMonitorId: 'MONITOR\\REMOTE-PRIMARY' }]);
     run(db, 'UPDATE displays SET device_id = ?, enabled = 1 WHERE id = ?', device.body.device.id, displays[0].id);
     run(db, 'UPDATE displays SET enabled = 1 WHERE id = ?', displays[1].id);
+
+    run(db, 'UPDATE displays SET native_monitor_id = ? WHERE id = ?', 'MONITOR\\PRIMARY', displays[0].id);
+    run(db, 'UPDATE displays SET device_id = ?, native_monitor_id = NULL WHERE id = ?', device.body.device.id, displays[1].id);
+    const partialLocalPublished = await request(`/api/groups/${groupId}/publish`, { method: 'POST' });
+    assert.equal(partialLocalPublished.status, 200, JSON.stringify(partialLocalPublished.body));
+    const partialLocalLaunch = await request('/api/player/launch', {
+      method: 'POST', body: { deviceId: device.body.device.id },
+    });
+    assert.equal(partialLocalLaunch.status, 202, JSON.stringify(partialLocalLaunch.body));
+    assert.equal(partialLocalLaunch.body.screenTargetCount, 1);
+    const partialLocalCommand = JSON.parse(fs.readFileSync(path.join(config.dataDir, 'control', 'player-command.json'), 'utf8'));
+    assert.deepEqual(partialLocalCommand.screenTargets, [{ displayId: displays[0].id, nativeMonitorId: 'MONITOR\\PRIMARY' }]);
+    fs.rmSync(path.join(config.dataDir, 'control', 'player-command.json'), { force: true });
+    const partialLocalPlayerTargets = await request('/api/player/screen-targets', { token: registration.body.token });
+    assert.deepEqual(partialLocalPlayerTargets.body.screenTargets, [{ displayId: displays[0].id, nativeMonitorId: 'MONITOR\\PRIMARY' }]);
+
+    run(db, 'UPDATE displays SET device_id = ?, native_monitor_id = ? WHERE id = ?', secondDevice.body.device.id, 'MONITOR\\REMOTE-PRIMARY', displays[1].id);
     const mappingBeforeGroupSave = all<{ id: string; device_id: string | null }>(
       db,
       'SELECT id, device_id FROM displays WHERE group_id = ? ORDER BY start_index, rowid',

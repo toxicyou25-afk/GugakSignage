@@ -116,10 +116,8 @@ export function playerRoutes(db: DB, config: AppConfig): Router {
     if (!device) { res.status(401).json({ error: '재생기 연결이 만료되었습니다.' }); return; }
     touch(db, req, device);
     const assignedDisplays = publishedScreenTargets(db, device);
-    const screenTargets = assignedDisplays.some(({ nativeMonitorId }) =>
-      typeof nativeMonitorId !== 'string' || !/^MONITOR\\/iu.test(nativeMonitorId))
-      ? []
-      : assignedDisplays;
+    const screenTargets = assignedDisplays.filter(({ nativeMonitorId }) =>
+      typeof nativeMonitorId === 'string' && /^MONITOR\\/iu.test(nativeMonitorId));
     res.setHeader('Cache-Control', 'no-store');
     res.json({ deviceId: device.id, screenTargets });
   });
