@@ -7,6 +7,16 @@ import type { DeviceRow } from './types.js';
 
 export type PlayerDesiredState = 'running' | 'stopped';
 
+export class UnsupportedPlayerLaunchError extends Error {
+  readonly status = 409;
+  readonly code = 'PLAYER_LAUNCH_UNSUPPORTED';
+
+  constructor() {
+    super('이 서버 역할에서는 이 PC의 재생기를 직접 실행할 수 없습니다. Player Host가 설치된 PC에서 실행해 주세요.');
+    this.name = 'UnsupportedPlayerLaunchError';
+  }
+}
+
 export interface PlayerScreenTarget {
   displayId: string;
   nativeMonitorId: string;
@@ -164,6 +174,10 @@ export function readPlayerState(dataDir: string): PlayerControlState {
 }
 
 export function playerLaunchUrl(config: AppConfig, device: Pick<DeviceRow, 'pairing_code'>): string {
+  // Only the legacy all/standalone listener serves both the admin and renderer over HTTP.
+  // Manager LAN/central listeners are HTTPS-only, and the separate Player role serves its
+  // renderer through the loopback Player Host instead of this Manager launch command.
+  if (config.role !== 'all') throw new UnsupportedPlayerLaunchError();
   const url = new URL('/player/', `http://127.0.0.1:${config.port}`);
   url.searchParams.set('code', device.pairing_code);
   url.searchParams.set('reconnect', '1');
@@ -175,6 +189,7 @@ export function requestPlayerLaunch(
   device: Pick<DeviceRow, 'id' | 'name' | 'pairing_code'>,
   screenTargets: PlayerScreenTarget[] = [],
 ): { command: PlayerCommand; state: PlayerControlState } {
+  if (config.role !== 'all') throw new UnsupportedPlayerLaunchError();
   const requestedAt = new Date().toISOString();
   const serverInstance = currentServerInstance(config);
   const command: PlayerCommand = {

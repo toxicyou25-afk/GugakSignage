@@ -1,27 +1,83 @@
 {
-  "startedAt": "2026-11-24T11:12:56.246Z",
+  "startedAt": "2026-11-27T21:11:02.465Z",
   "base": "http://127.0.0.1:3141",
   "temporaryDataDir": "<system temp>",
   "steps": [
     {
       "name": "장소 목록 화면 확인",
-      "at": "2026-11-24T11:12:59.748Z",
+      "at": "2026-11-27T21:11:05.287Z",
       "siteCards": 1
     },
     {
       "name": "4번 화면 전용 이미지",
-      "at": "2026-11-24T11:12:59.765Z",
-      "id": "8a3e5016-83ed-40f6-87ef-6cf0010cbf77",
-      "contentId": "ct-sample-poster-welcome"
+      "at": "2026-11-27T21:11:05.303Z",
+      "id": "7bb5b96f-f7d3-408c-b68e-d34cd357eaaa",
+      "contentId": "ct-sample-poster-welcome",
+      "urlPlaylistId": "eb6b0ec0-878c-4869-83b0-e4d4e4e5638b",
+      "urlContentId": "ct-sample-notice"
+    },
+    {
+      "name": "현재 PC의 물리 모니터 감지 상태 표시",
+      "at": "2026-11-27T21:11:06.677Z",
+      "detectedMonitors": 1,
+      "status": "마지막 감지 2026. 11. 28. 오전 6:11:06 · 15초 간격 확인"
     },
     {
       "name": "관리 화면에서 4모니터·1280×720·2×2 배치 저장",
-      "at": "2026-11-24T11:13:00.162Z",
+      "at": "2026-11-27T21:11:07.459Z",
       "previewScreens": 4
     },
     {
+      "name": "화면별 PC 재배정 뒤 그룹 저장에서 기존 매핑 보존",
+      "at": "2026-11-27T21:11:09.329Z",
+      "initialMapping": [
+        "dev-sample-lobby",
+        "dev-sample-lobby",
+        "dev-sample-lobby",
+        "dev-sample-lobby"
+      ],
+      "explicitMapping": [
+        {
+          "deviceId": "dev-sample-lobby",
+          "nativeMonitorId": null
+        },
+        {
+          "deviceId": "dev-sample-lobby",
+          "nativeMonitorId": null
+        },
+        {
+          "deviceId": "dev-sample-lobby",
+          "nativeMonitorId": null
+        },
+        {
+          "deviceId": "b1722647-e44e-4fa9-932b-e3ea44a6ef45",
+          "nativeMonitorId": "MONITOR\\BROWSER-REMOTE-PRIMARY"
+        }
+      ],
+      "savedMapping": [
+        {
+          "deviceId": "dev-sample-lobby",
+          "nativeMonitorId": null
+        },
+        {
+          "deviceId": "dev-sample-lobby",
+          "nativeMonitorId": null
+        },
+        {
+          "deviceId": "dev-sample-lobby",
+          "nativeMonitorId": null
+        },
+        {
+          "deviceId": "b1722647-e44e-4fa9-932b-e3ea44a6ef45",
+          "nativeMonitorId": "MONITOR\\BROWSER-REMOTE-PRIMARY"
+        }
+      ],
+      "remoteMonitorPickerDisabled": false,
+      "remoteMonitorAssigned": true
+    },
+    {
       "name": "관리 미리보기와 실제 엔진 RenderPlan 동일 응답 확인",
-      "at": "2026-11-24T11:13:00.445Z",
+      "at": "2026-11-27T21:11:10.581Z",
       "displays": 4,
       "plans": 4,
       "layout": "grid",
@@ -37,70 +93,105 @@
         0,
         0
       ],
+      "kinds": [
+        "image",
+        "video",
+        "image",
+        "url"
+      ],
+      "contentIds": [
+        "ct-sample-poster-welcome",
+        "ct-sample-video-bbb",
+        "ct-sample-poster-class",
+        "ct-sample-notice"
+      ],
+      "deviceMapping": [
+        "dev-sample-lobby",
+        "dev-sample-lobby",
+        "dev-sample-lobby",
+        "dev-sample-lobby"
+      ],
       "nextChanges": [
-        "2026-11-24T11:13:03.092Z",
-        "2026-11-24T11:13:03.092Z",
-        "2026-11-24T11:13:03.092Z",
+        "2026-11-27T21:11:12.796Z",
+        "2026-11-27T21:11:12.796Z",
+        "2026-11-27T21:11:12.796Z",
         null
       ]
     },
     {
       "name": "4화면 배치 게시",
-      "at": "2026-11-24T11:13:00.519Z",
+      "at": "2026-11-27T21:11:10.624Z",
       "toast": "1대 PC에 v2 배치를 게시했습니다."
     },
     {
       "name": "재생기에서 한 PC·4화면 캔버스 표시",
-      "at": "2026-11-24T11:13:04.147Z",
+      "at": "2026-11-27T21:11:14.098Z",
       "deviceId": "dev-sample-lobby",
+      "hostManaged": false,
+      "pollIntervalMs": 15000,
+      "heartbeatIntervalMs": 15000,
       "manifestVersion": 2,
-      "playlistId": "004a355f-5316-4d77-81f4-7e1c09d486f0",
+      "playlistId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
       "queueLength": 0,
       "index": 0,
-      "currentContentId": "ct-sample-poster-welcome",
+      "currentContentId": "ct-sample-video-bbb",
       "offline": false,
       "lastError": null,
-      "lastHeartbeatAt": "2026-11-24T11:13:00.669Z",
-      "wallGroupId": "004a355f-5316-4d77-81f4-7e1c09d486f0",
+      "lastHeartbeatAt": "2026-11-27T21:11:10.811Z",
+      "wallGroupId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
       "wallDisplayIds": [
-        "3c3d27fc-fc37-4ce1-b146-47d762099c33",
-        "cccf09d4-2cc0-4860-ab4d-27b897891fe8",
-        "a665f288-4e9a-4216-a514-6df5d7c1191f",
-        "c1aa3599-51ff-47c0-a202-f1537fedb210"
+        "d9e8b66c-6ecb-42ed-9040-5d5875e66907",
+        "50a7a565-656d-481f-b0fb-ee4ecb9c23a0",
+        "3ca589cb-4b66-4ba2-8637-f70362b78b4e",
+        "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef"
       ],
       "wallPlans": {
-        "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-          "imageId": "ct-sample-poster-welcome",
-          "atMs": 1795518784138,
-          "fit": "contain",
-          "rotation": 0,
-          "nextChangeAtMs": 1795518786092
-        },
-        "cccf09d4-2cc0-4860-ab4d-27b897891fe8": {
+        "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
           "imageId": "ct-sample-video-bbb",
-          "atMs": 1795518784138,
+          "contentId": "ct-sample-video-bbb",
+          "kind": "video",
+          "contentUrl": "/media/seed-sample-video.mp4",
+          "atMs": 1795813873834.8333,
           "fit": "contain",
           "rotation": 0,
-          "nextChangeAtMs": 1795518786092
+          "nextChangeAtMs": 1795813875796
         },
-        "a665f288-4e9a-4216-a514-6df5d7c1191f": {
+        "50a7a565-656d-481f-b0fb-ee4ecb9c23a0": {
           "imageId": "ct-sample-poster-class",
-          "atMs": 1795518784138,
+          "contentId": "ct-sample-poster-class",
+          "kind": "image",
+          "contentUrl": "/media/seed-poster-class.png",
+          "atMs": 1795813873834.8333,
           "fit": "contain",
           "rotation": 0,
-          "nextChangeAtMs": 1795518786092
+          "nextChangeAtMs": 1795813875796
         },
-        "c1aa3599-51ff-47c0-a202-f1537fedb210": {
-          "imageId": "ct-sample-poster-welcome",
-          "atMs": 1795518784138,
+        "3ca589cb-4b66-4ba2-8637-f70362b78b4e": {
+          "imageId": "ct-sample-notice",
+          "contentId": "ct-sample-notice",
+          "kind": "url",
+          "contentUrl": "/sample/notice.html",
+          "atMs": 1795813873834.8333,
+          "fit": "contain",
+          "rotation": 0,
+          "nextChangeAtMs": 1795813875796
+        },
+        "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef": {
+          "imageId": "ct-sample-notice",
+          "contentId": "ct-sample-notice",
+          "kind": "url",
+          "contentUrl": "/sample/notice.html",
+          "atMs": 1795813873834.8333,
           "fit": "cover",
           "rotation": 0,
           "nextChangeAtMs": null
         }
       },
-      "serverOffsetMs": 0,
+      "serverOffsetMs": -0.16666666666666666,
+      "shellVersion": "v4",
       "screenCount": 4,
-      "mediaCount": 4,
+      "mediaCount": 2,
+      "urlFrameCount": 2,
       "renderReady": [
         "true",
         "true",
@@ -108,70 +199,85 @@
         "true"
       ],
       "screenHtml": [
-        "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1080,&quot;h&quot;:1920}\" data-destination-rect=\"{&quot;x&quot;:437.5,&quot;y&quot;:0,&quot;w&quot;:405,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 34.1",
         "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:640,&quot;h&quot;:360}\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0%; top: ",
         "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1920,&quot;h&quot;:1080}\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0%; top",
-        "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"{&quot;x&quot;:0,&quot;y&quot;:656.25,&quot;w&quot;:1080,&quot;h&quot;:607.5}\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0"
+        "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"null\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0%; top: 0%; width: 100%; height: 100%; transition-duration: 300ms;\"><div ",
+        "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"null\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0%; top: 0%; width: 100%; height: 100%; transition-duration: 300ms;\"><div "
       ]
     },
     {
       "name": "서버 시각 기준 3초 전환 관찰",
-      "at": "2026-11-24T11:13:07.452Z",
+      "at": "2026-11-27T21:11:17.403Z",
       "changed": true,
-      "serverOffsetMs": 0
+      "serverOffsetMs": -0.16666666666666666
     },
     {
       "name": "오프라인 재로드에서 캐시 오프셋과 공유 RenderPlan 유지",
-      "at": "2026-11-24T11:13:08.453Z",
+      "at": "2026-11-27T21:11:18.083Z",
       "offsetNow": -3,
       "storedOffset": -3,
       "offsetDriftMs": 0,
-      "cacheAgeMs": 6885,
+      "cacheAgeMs": 7095,
       "screenCount": 4,
+      "urlFallbackCount": 2,
+      "urlFrameCount": 0,
+      "urlPlanCount": 2,
       "plansMatchSharedInput": true,
       "expected": {
-        "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-          "imageId": "ct-sample-video-bbb",
-          "nextChangeAtMs": 1795518789092
-        },
-        "cccf09d4-2cc0-4860-ab4d-27b897891fe8": {
+        "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
           "imageId": "ct-sample-poster-class",
-          "nextChangeAtMs": 1795518789092
+          "nextChangeAtMs": 1795813878796
         },
-        "a665f288-4e9a-4216-a514-6df5d7c1191f": {
+        "50a7a565-656d-481f-b0fb-ee4ecb9c23a0": {
+          "imageId": "ct-sample-notice",
+          "nextChangeAtMs": 1795813878796
+        },
+        "3ca589cb-4b66-4ba2-8637-f70362b78b4e": {
           "imageId": "ct-sample-poster-autumn",
-          "nextChangeAtMs": 1795518789092
+          "nextChangeAtMs": 1795813878796
         },
-        "c1aa3599-51ff-47c0-a202-f1537fedb210": {
-          "imageId": "ct-sample-poster-welcome",
+        "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef": {
+          "imageId": "ct-sample-notice",
           "nextChangeAtMs": null
         }
       },
       "actual": {
-        "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-          "imageId": "ct-sample-video-bbb",
-          "atMs": 1795518787492,
-          "fit": "contain",
-          "rotation": 0,
-          "nextChangeAtMs": 1795518789092
-        },
-        "cccf09d4-2cc0-4860-ab4d-27b897891fe8": {
+        "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
           "imageId": "ct-sample-poster-class",
-          "atMs": 1795518787492,
+          "contentId": "ct-sample-poster-class",
+          "kind": "image",
+          "contentUrl": "/media/seed-poster-class.png",
+          "atMs": 1795813877469,
           "fit": "contain",
           "rotation": 0,
-          "nextChangeAtMs": 1795518789092
+          "nextChangeAtMs": 1795813878796
         },
-        "a665f288-4e9a-4216-a514-6df5d7c1191f": {
+        "50a7a565-656d-481f-b0fb-ee4ecb9c23a0": {
+          "imageId": "ct-sample-notice",
+          "contentId": "ct-sample-notice",
+          "kind": "url",
+          "contentUrl": "/sample/notice.html",
+          "atMs": 1795813877469,
+          "fit": "contain",
+          "rotation": 0,
+          "nextChangeAtMs": 1795813878796
+        },
+        "3ca589cb-4b66-4ba2-8637-f70362b78b4e": {
           "imageId": "ct-sample-poster-autumn",
-          "atMs": 1795518787492,
+          "contentId": "ct-sample-poster-autumn",
+          "kind": "image",
+          "contentUrl": "/media/seed-poster-autumn.png",
+          "atMs": 1795813877469,
           "fit": "contain",
           "rotation": 0,
-          "nextChangeAtMs": 1795518789092
+          "nextChangeAtMs": 1795813878796
         },
-        "c1aa3599-51ff-47c0-a202-f1537fedb210": {
-          "imageId": "ct-sample-poster-welcome",
-          "atMs": 1795518787492,
+        "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef": {
+          "imageId": "ct-sample-notice",
+          "contentId": "ct-sample-notice",
+          "kind": "url",
+          "contentUrl": "/sample/notice.html",
+          "atMs": 1795813877469,
           "fit": "cover",
           "rotation": 0,
           "nextChangeAtMs": null
@@ -180,30 +286,37 @@
     },
     {
       "name": "모니터별 분리 창 모드 확인",
-      "at": "2026-11-24T11:13:09.540Z",
+      "at": "2026-11-27T21:11:18.980Z",
       "deviceId": "dev-sample-lobby",
+      "hostManaged": false,
+      "pollIntervalMs": 15000,
+      "heartbeatIntervalMs": 15000,
       "manifestVersion": 2,
-      "playlistId": "004a355f-5316-4d77-81f4-7e1c09d486f0",
+      "playlistId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
       "queueLength": 0,
       "index": 0,
-      "currentContentId": "ct-sample-poster-class",
+      "currentContentId": "ct-sample-notice",
       "offline": false,
       "lastError": null,
-      "lastHeartbeatAt": "2026-11-24T11:13:08.495Z",
-      "wallGroupId": "004a355f-5316-4d77-81f4-7e1c09d486f0",
+      "lastHeartbeatAt": "2026-11-27T21:11:18.142Z",
+      "wallGroupId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
       "wallDisplayIds": [
-        "3c3d27fc-fc37-4ce1-b146-47d762099c33"
+        "d9e8b66c-6ecb-42ed-9040-5d5875e66907"
       ],
       "wallPlans": {
-        "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-          "imageId": "ct-sample-poster-class",
-          "atMs": 1795518789114.5,
+        "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
+          "imageId": "ct-sample-notice",
+          "contentId": "ct-sample-notice",
+          "kind": "url",
+          "contentUrl": "/sample/notice.html",
+          "atMs": 1795813878818.6667,
           "fit": "contain",
           "rotation": 0,
-          "nextChangeAtMs": 1795518792092
+          "nextChangeAtMs": 1795813881796
         }
       },
-      "serverOffsetMs": -0.5,
+      "serverOffsetMs": -0.3333333333333333,
+      "shellVersion": "v4",
       "screenCount": 1
     }
   ],
@@ -225,63 +338,98 @@
       0,
       0
     ],
+    "kinds": [
+      "image",
+      "video",
+      "image",
+      "url"
+    ],
+    "contentIds": [
+      "ct-sample-poster-welcome",
+      "ct-sample-video-bbb",
+      "ct-sample-poster-class",
+      "ct-sample-notice"
+    ],
+    "deviceMapping": [
+      "dev-sample-lobby",
+      "dev-sample-lobby",
+      "dev-sample-lobby",
+      "dev-sample-lobby"
+    ],
     "nextChanges": [
-      "2026-11-24T11:13:03.092Z",
-      "2026-11-24T11:13:03.092Z",
-      "2026-11-24T11:13:03.092Z",
+      "2026-11-27T21:11:12.796Z",
+      "2026-11-27T21:11:12.796Z",
+      "2026-11-27T21:11:12.796Z",
       null
     ]
   },
   "player": {
     "deviceId": "dev-sample-lobby",
+    "hostManaged": false,
+    "pollIntervalMs": 15000,
+    "heartbeatIntervalMs": 15000,
     "manifestVersion": 2,
-    "playlistId": "004a355f-5316-4d77-81f4-7e1c09d486f0",
+    "playlistId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
     "queueLength": 0,
     "index": 0,
-    "currentContentId": "ct-sample-poster-welcome",
+    "currentContentId": "ct-sample-video-bbb",
     "offline": false,
     "lastError": null,
-    "lastHeartbeatAt": "2026-11-24T11:13:00.669Z",
-    "wallGroupId": "004a355f-5316-4d77-81f4-7e1c09d486f0",
+    "lastHeartbeatAt": "2026-11-27T21:11:10.811Z",
+    "wallGroupId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
     "wallDisplayIds": [
-      "3c3d27fc-fc37-4ce1-b146-47d762099c33",
-      "cccf09d4-2cc0-4860-ab4d-27b897891fe8",
-      "a665f288-4e9a-4216-a514-6df5d7c1191f",
-      "c1aa3599-51ff-47c0-a202-f1537fedb210"
+      "d9e8b66c-6ecb-42ed-9040-5d5875e66907",
+      "50a7a565-656d-481f-b0fb-ee4ecb9c23a0",
+      "3ca589cb-4b66-4ba2-8637-f70362b78b4e",
+      "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef"
     ],
     "wallPlans": {
-      "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-        "imageId": "ct-sample-poster-welcome",
-        "atMs": 1795518784138,
-        "fit": "contain",
-        "rotation": 0,
-        "nextChangeAtMs": 1795518786092
-      },
-      "cccf09d4-2cc0-4860-ab4d-27b897891fe8": {
+      "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
         "imageId": "ct-sample-video-bbb",
-        "atMs": 1795518784138,
+        "contentId": "ct-sample-video-bbb",
+        "kind": "video",
+        "contentUrl": "/media/seed-sample-video.mp4",
+        "atMs": 1795813873834.8333,
         "fit": "contain",
         "rotation": 0,
-        "nextChangeAtMs": 1795518786092
+        "nextChangeAtMs": 1795813875796
       },
-      "a665f288-4e9a-4216-a514-6df5d7c1191f": {
+      "50a7a565-656d-481f-b0fb-ee4ecb9c23a0": {
         "imageId": "ct-sample-poster-class",
-        "atMs": 1795518784138,
+        "contentId": "ct-sample-poster-class",
+        "kind": "image",
+        "contentUrl": "/media/seed-poster-class.png",
+        "atMs": 1795813873834.8333,
         "fit": "contain",
         "rotation": 0,
-        "nextChangeAtMs": 1795518786092
+        "nextChangeAtMs": 1795813875796
       },
-      "c1aa3599-51ff-47c0-a202-f1537fedb210": {
-        "imageId": "ct-sample-poster-welcome",
-        "atMs": 1795518784138,
+      "3ca589cb-4b66-4ba2-8637-f70362b78b4e": {
+        "imageId": "ct-sample-notice",
+        "contentId": "ct-sample-notice",
+        "kind": "url",
+        "contentUrl": "/sample/notice.html",
+        "atMs": 1795813873834.8333,
+        "fit": "contain",
+        "rotation": 0,
+        "nextChangeAtMs": 1795813875796
+      },
+      "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef": {
+        "imageId": "ct-sample-notice",
+        "contentId": "ct-sample-notice",
+        "kind": "url",
+        "contentUrl": "/sample/notice.html",
+        "atMs": 1795813873834.8333,
         "fit": "cover",
         "rotation": 0,
         "nextChangeAtMs": null
       }
     },
-    "serverOffsetMs": 0,
+    "serverOffsetMs": -0.16666666666666666,
+    "shellVersion": "v4",
     "screenCount": 4,
-    "mediaCount": 4,
+    "mediaCount": 2,
+    "urlFrameCount": 2,
     "renderReady": [
       "true",
       "true",
@@ -289,88 +437,110 @@
       "true"
     ],
     "screenHtml": [
-      "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1080,&quot;h&quot;:1920}\" data-destination-rect=\"{&quot;x&quot;:437.5,&quot;y&quot;:0,&quot;w&quot;:405,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 34.1",
       "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:640,&quot;h&quot;:360}\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0%; top: ",
       "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1920,&quot;h&quot;:1080}\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0%; top",
-      "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"{&quot;x&quot;:0,&quot;y&quot;:656.25,&quot;w&quot;:1080,&quot;h&quot;:607.5}\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0"
+      "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"null\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0%; top: 0%; width: 100%; height: 100%; transition-duration: 300ms;\"><div ",
+      "<div class=\"wall-screen-canvas\" data-render-ready=\"true\" data-source-rect=\"null\" data-destination-rect=\"{&quot;x&quot;:0,&quot;y&quot;:0,&quot;w&quot;:1280,&quot;h&quot;:720}\"><div class=\"wall-media-clip visible\" style=\"left: 0%; top: 0%; width: 100%; height: 100%; transition-duration: 300ms;\"><div "
     ]
   },
   "perMonitorWindow": {
     "deviceId": "dev-sample-lobby",
+    "hostManaged": false,
+    "pollIntervalMs": 15000,
+    "heartbeatIntervalMs": 15000,
     "manifestVersion": 2,
-    "playlistId": "004a355f-5316-4d77-81f4-7e1c09d486f0",
+    "playlistId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
     "queueLength": 0,
     "index": 0,
-    "currentContentId": "ct-sample-poster-class",
+    "currentContentId": "ct-sample-notice",
     "offline": false,
     "lastError": null,
-    "lastHeartbeatAt": "2026-11-24T11:13:08.495Z",
-    "wallGroupId": "004a355f-5316-4d77-81f4-7e1c09d486f0",
+    "lastHeartbeatAt": "2026-11-27T21:11:18.142Z",
+    "wallGroupId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
     "wallDisplayIds": [
-      "3c3d27fc-fc37-4ce1-b146-47d762099c33"
+      "d9e8b66c-6ecb-42ed-9040-5d5875e66907"
     ],
     "wallPlans": {
-      "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-        "imageId": "ct-sample-poster-class",
-        "atMs": 1795518789114.5,
+      "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
+        "imageId": "ct-sample-notice",
+        "contentId": "ct-sample-notice",
+        "kind": "url",
+        "contentUrl": "/sample/notice.html",
+        "atMs": 1795813878818.6667,
         "fit": "contain",
         "rotation": 0,
-        "nextChangeAtMs": 1795518792092
+        "nextChangeAtMs": 1795813881796
       }
     },
-    "serverOffsetMs": -0.5,
+    "serverOffsetMs": -0.3333333333333333,
+    "shellVersion": "v4",
     "screenCount": 1
   },
   "offlineReload": {
     "offsetNow": -3,
     "storedOffset": -3,
     "offsetDriftMs": 0,
-    "cacheAgeMs": 6885,
+    "cacheAgeMs": 7095,
     "screenCount": 4,
+    "urlFallbackCount": 2,
+    "urlFrameCount": 0,
+    "urlPlanCount": 2,
     "plansMatchSharedInput": true,
     "expected": {
-      "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-        "imageId": "ct-sample-video-bbb",
-        "nextChangeAtMs": 1795518789092
-      },
-      "cccf09d4-2cc0-4860-ab4d-27b897891fe8": {
+      "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
         "imageId": "ct-sample-poster-class",
-        "nextChangeAtMs": 1795518789092
+        "nextChangeAtMs": 1795813878796
       },
-      "a665f288-4e9a-4216-a514-6df5d7c1191f": {
+      "50a7a565-656d-481f-b0fb-ee4ecb9c23a0": {
+        "imageId": "ct-sample-notice",
+        "nextChangeAtMs": 1795813878796
+      },
+      "3ca589cb-4b66-4ba2-8637-f70362b78b4e": {
         "imageId": "ct-sample-poster-autumn",
-        "nextChangeAtMs": 1795518789092
+        "nextChangeAtMs": 1795813878796
       },
-      "c1aa3599-51ff-47c0-a202-f1537fedb210": {
-        "imageId": "ct-sample-poster-welcome",
+      "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef": {
+        "imageId": "ct-sample-notice",
         "nextChangeAtMs": null
       }
     },
     "actual": {
-      "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-        "imageId": "ct-sample-video-bbb",
-        "atMs": 1795518787492,
-        "fit": "contain",
-        "rotation": 0,
-        "nextChangeAtMs": 1795518789092
-      },
-      "cccf09d4-2cc0-4860-ab4d-27b897891fe8": {
+      "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
         "imageId": "ct-sample-poster-class",
-        "atMs": 1795518787492,
+        "contentId": "ct-sample-poster-class",
+        "kind": "image",
+        "contentUrl": "/media/seed-poster-class.png",
+        "atMs": 1795813877469,
         "fit": "contain",
         "rotation": 0,
-        "nextChangeAtMs": 1795518789092
+        "nextChangeAtMs": 1795813878796
       },
-      "a665f288-4e9a-4216-a514-6df5d7c1191f": {
+      "50a7a565-656d-481f-b0fb-ee4ecb9c23a0": {
+        "imageId": "ct-sample-notice",
+        "contentId": "ct-sample-notice",
+        "kind": "url",
+        "contentUrl": "/sample/notice.html",
+        "atMs": 1795813877469,
+        "fit": "contain",
+        "rotation": 0,
+        "nextChangeAtMs": 1795813878796
+      },
+      "3ca589cb-4b66-4ba2-8637-f70362b78b4e": {
         "imageId": "ct-sample-poster-autumn",
-        "atMs": 1795518787492,
+        "contentId": "ct-sample-poster-autumn",
+        "kind": "image",
+        "contentUrl": "/media/seed-poster-autumn.png",
+        "atMs": 1795813877469,
         "fit": "contain",
         "rotation": 0,
-        "nextChangeAtMs": 1795518789092
+        "nextChangeAtMs": 1795813878796
       },
-      "c1aa3599-51ff-47c0-a202-f1537fedb210": {
-        "imageId": "ct-sample-poster-welcome",
-        "atMs": 1795518787492,
+      "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef": {
+        "imageId": "ct-sample-notice",
+        "contentId": "ct-sample-notice",
+        "kind": "url",
+        "contentUrl": "/sample/notice.html",
+        "atMs": 1795813877469,
         "fit": "cover",
         "rotation": 0,
         "nextChangeAtMs": null
@@ -379,71 +549,1061 @@
   },
   "testingOffline": false,
   "physicalMonitors": "NOT_RUN",
-  "finishedAt": "2026-11-24T11:13:09.540Z",
+  "finishedAt": "2026-11-27T21:11:18.980Z",
   "result": "passed",
-  "serverLog": "[signage] 서버 시작 · 2026-11-24T11:12:57.231Z\n[signage] 관리 화면: http://127.0.0.1:3141/admin/\n[signage] 재생기: http://127.0.0.1:3141/player/\n[signage] 데이터베이스: <temp>\\verify.sqlite\n[signage] 업로드 폴더: <temp>\\uploads\n[signage] 샘플 기기 등록 코드: GUGAK1\n[signage] 샘플 재생기 주소: http://127.0.0.1:3141/player/?code=GUGAK1\n",
+  "serverLog": "[signage] 서버 시작 · 2026-11-27T21:11:03.220Z\n[signage] 관리 화면: http://127.0.0.1:3141/admin/\n[signage] 재생기: http://127.0.0.1:3141/player/\n[signage] 데이터베이스: <temp>\\verify.sqlite\n[signage] 업로드 폴더: <temp>\\uploads\n[signage] 샘플 기기 등록 코드: GUGAK1\n[signage] 샘플 재생기 주소: http://127.0.0.1:3141/player/?code=GUGAK1\n",
+  "deviceMapping": {
+    "initialMapping": [
+      "dev-sample-lobby",
+      "dev-sample-lobby",
+      "dev-sample-lobby",
+      "dev-sample-lobby"
+    ],
+    "explicitMapping": [
+      {
+        "deviceId": "dev-sample-lobby",
+        "nativeMonitorId": null
+      },
+      {
+        "deviceId": "dev-sample-lobby",
+        "nativeMonitorId": null
+      },
+      {
+        "deviceId": "dev-sample-lobby",
+        "nativeMonitorId": null
+      },
+      {
+        "deviceId": "b1722647-e44e-4fa9-932b-e3ea44a6ef45",
+        "nativeMonitorId": "MONITOR\\BROWSER-REMOTE-PRIMARY"
+      }
+    ],
+    "savedMapping": [
+      {
+        "deviceId": "dev-sample-lobby",
+        "nativeMonitorId": null
+      },
+      {
+        "deviceId": "dev-sample-lobby",
+        "nativeMonitorId": null
+      },
+      {
+        "deviceId": "dev-sample-lobby",
+        "nativeMonitorId": null
+      },
+      {
+        "deviceId": "b1722647-e44e-4fa9-932b-e3ea44a6ef45",
+        "nativeMonitorId": "MONITOR\\BROWSER-REMOTE-PRIMARY"
+      }
+    ],
+    "remoteMonitorPickerDisabled": false,
+    "remoteMonitorAssigned": true
+  },
+  "screenSave": {
+    "status": 200,
+    "body": {
+      "nativeMonitorId": null,
+      "preview": {
+        "wall": {
+          "schemaVersion": 2,
+          "publishedAt": null,
+          "site": {
+            "id": "ec9af4d7-5cb6-4fa1-a434-973c61e3b75d",
+            "name": "기본 장소",
+            "timezone": "Asia/Seoul",
+            "notes": "기존 MVP 기기에서 자동으로 만든 장소입니다."
+          },
+          "group": {
+            "id": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
+            "siteId": "ec9af4d7-5cb6-4fa1-a434-973c61e3b75d",
+            "name": "기본 화면 그룹",
+            "layoutId": "6e3135cd-4d80-40e2-ae0d-acd78d56397e",
+            "playlistId": "pl-sample-lobby",
+            "playbackMode": "synchronized-cycle",
+            "epoch": "2026-11-27T21:11:06.796Z",
+            "settings": {
+              "dwellMs": 3000,
+              "transitionMs": 0
+            }
+          },
+          "layout": {
+            "id": "6e3135cd-4d80-40e2-ae0d-acd78d56397e",
+            "name": "4화면 grid 배치",
+            "type": "grid",
+            "canvasWidth": 3840,
+            "canvasHeight": 2160,
+            "gap": 0,
+            "bezel": 0,
+            "slots": [
+              {
+                "id": "slot-1",
+                "x": 0,
+                "y": 0,
+                "w": 0.5,
+                "h": 0.5
+              },
+              {
+                "id": "slot-2",
+                "x": 0.5,
+                "y": 0,
+                "w": 0.5,
+                "h": 0.5
+              },
+              {
+                "id": "slot-3",
+                "x": 0,
+                "y": 0.5,
+                "w": 0.5,
+                "h": 0.5
+              },
+              {
+                "id": "slot-4",
+                "x": 0.5,
+                "y": 0.5,
+                "w": 0.5,
+                "h": 0.5
+              }
+            ]
+          },
+          "displays": [
+            {
+              "id": "d9e8b66c-6ecb-42ed-9040-5d5875e66907",
+              "deviceId": "dev-sample-lobby",
+              "groupId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
+              "name": "로비 안내 화면 · 화면",
+              "resolution": {
+                "width": 1280,
+                "height": 720
+              },
+              "orientation": "landscape",
+              "rotation": 0,
+              "fit": "contain",
+              "slotId": "slot-1",
+              "startIndex": 0,
+              "step": 1,
+              "status": "pending"
+            },
+            {
+              "id": "50a7a565-656d-481f-b0fb-ee4ecb9c23a0",
+              "deviceId": "dev-sample-lobby",
+              "groupId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
+              "name": "화면 2",
+              "resolution": {
+                "width": 1280,
+                "height": 720
+              },
+              "orientation": "landscape",
+              "rotation": 0,
+              "fit": "contain",
+              "slotId": "slot-2",
+              "startIndex": 1,
+              "step": 1,
+              "status": "pending"
+            },
+            {
+              "id": "3ca589cb-4b66-4ba2-8637-f70362b78b4e",
+              "deviceId": "dev-sample-lobby",
+              "groupId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
+              "name": "화면 3",
+              "resolution": {
+                "width": 1280,
+                "height": 720
+              },
+              "orientation": "landscape",
+              "rotation": 0,
+              "fit": "contain",
+              "slotId": "slot-3",
+              "startIndex": 2,
+              "step": 1,
+              "status": "pending"
+            },
+            {
+              "id": "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef",
+              "deviceId": "dev-sample-lobby",
+              "groupId": "a7164adb-6bdb-41db-b2cc-ed89a11a5b60",
+              "name": "화면 4",
+              "resolution": {
+                "width": 1280,
+                "height": 720
+              },
+              "orientation": "landscape",
+              "rotation": 0,
+              "fit": "cover",
+              "slotId": "slot-4",
+              "startIndex": 3,
+              "step": 1,
+              "status": "pending"
+            }
+          ],
+          "screens": [
+            {
+              "displayId": "d9e8b66c-6ecb-42ed-9040-5d5875e66907",
+              "playlistId": "pl-sample-lobby",
+              "playlist": {
+                "id": "pl-sample-lobby",
+                "name": "로비 기본 순환",
+                "description": "기관 로비에서 이미지, 영상, 안내 웹페이지를 순서대로 재생합니다.",
+                "items": [
+                  {
+                    "id": "pli-sample-1",
+                    "position": 1,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 500,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-poster-autumn",
+                      "name": "가을 문화 행사 포스터",
+                      "kind": "image",
+                      "mime": "image/png",
+                      "url": "/media/seed-poster-autumn.png",
+                      "width": 1920,
+                      "height": 1080
+                    }
+                  },
+                  {
+                    "id": "pli-sample-2",
+                    "position": 2,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 500,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-poster-welcome",
+                      "name": "안내센터 안내",
+                      "kind": "image",
+                      "mime": "image/png",
+                      "url": "/media/seed-poster-welcome.png",
+                      "width": 1080,
+                      "height": 1920
+                    }
+                  },
+                  {
+                    "id": "pli-sample-3",
+                    "position": 3,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 300,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-video-bbb",
+                      "name": "샘플 영상 (Big Buck Bunny)",
+                      "kind": "video",
+                      "mime": "video/mp4",
+                      "url": "/media/seed-sample-video.mp4",
+                      "width": 640,
+                      "height": 360
+                    }
+                  },
+                  {
+                    "id": "pli-sample-4",
+                    "position": 4,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 500,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-poster-class",
+                      "name": "시민 체험 교실 포스터",
+                      "kind": "image",
+                      "mime": "image/png",
+                      "url": "/media/seed-poster-class.png",
+                      "width": 1920,
+                      "height": 1080
+                    }
+                  },
+                  {
+                    "id": "pli-sample-5",
+                    "position": 5,
+                    "durationSeconds": 12,
+                    "fitMode": "contain",
+                    "transitionMs": 300,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-notice",
+                      "name": "오늘의 안내 (샘플 웹페이지)",
+                      "kind": "url",
+                      "mime": null,
+                      "url": "/sample/notice.html",
+                      "width": null,
+                      "height": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "displayId": "50a7a565-656d-481f-b0fb-ee4ecb9c23a0",
+              "playlistId": "pl-sample-lobby",
+              "playlist": {
+                "id": "pl-sample-lobby",
+                "name": "로비 기본 순환",
+                "description": "기관 로비에서 이미지, 영상, 안내 웹페이지를 순서대로 재생합니다.",
+                "items": [
+                  {
+                    "id": "pli-sample-1",
+                    "position": 1,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 500,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-poster-autumn",
+                      "name": "가을 문화 행사 포스터",
+                      "kind": "image",
+                      "mime": "image/png",
+                      "url": "/media/seed-poster-autumn.png",
+                      "width": 1920,
+                      "height": 1080
+                    }
+                  },
+                  {
+                    "id": "pli-sample-2",
+                    "position": 2,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 500,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-poster-welcome",
+                      "name": "안내센터 안내",
+                      "kind": "image",
+                      "mime": "image/png",
+                      "url": "/media/seed-poster-welcome.png",
+                      "width": 1080,
+                      "height": 1920
+                    }
+                  },
+                  {
+                    "id": "pli-sample-3",
+                    "position": 3,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 300,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-video-bbb",
+                      "name": "샘플 영상 (Big Buck Bunny)",
+                      "kind": "video",
+                      "mime": "video/mp4",
+                      "url": "/media/seed-sample-video.mp4",
+                      "width": 640,
+                      "height": 360
+                    }
+                  },
+                  {
+                    "id": "pli-sample-4",
+                    "position": 4,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 500,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-poster-class",
+                      "name": "시민 체험 교실 포스터",
+                      "kind": "image",
+                      "mime": "image/png",
+                      "url": "/media/seed-poster-class.png",
+                      "width": 1920,
+                      "height": 1080
+                    }
+                  },
+                  {
+                    "id": "pli-sample-5",
+                    "position": 5,
+                    "durationSeconds": 12,
+                    "fitMode": "contain",
+                    "transitionMs": 300,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-notice",
+                      "name": "오늘의 안내 (샘플 웹페이지)",
+                      "kind": "url",
+                      "mime": null,
+                      "url": "/sample/notice.html",
+                      "width": null,
+                      "height": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "displayId": "3ca589cb-4b66-4ba2-8637-f70362b78b4e",
+              "playlistId": "pl-sample-lobby",
+              "playlist": {
+                "id": "pl-sample-lobby",
+                "name": "로비 기본 순환",
+                "description": "기관 로비에서 이미지, 영상, 안내 웹페이지를 순서대로 재생합니다.",
+                "items": [
+                  {
+                    "id": "pli-sample-1",
+                    "position": 1,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 500,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-poster-autumn",
+                      "name": "가을 문화 행사 포스터",
+                      "kind": "image",
+                      "mime": "image/png",
+                      "url": "/media/seed-poster-autumn.png",
+                      "width": 1920,
+                      "height": 1080
+                    }
+                  },
+                  {
+                    "id": "pli-sample-2",
+                    "position": 2,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 500,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-poster-welcome",
+                      "name": "안내센터 안내",
+                      "kind": "image",
+                      "mime": "image/png",
+                      "url": "/media/seed-poster-welcome.png",
+                      "width": 1080,
+                      "height": 1920
+                    }
+                  },
+                  {
+                    "id": "pli-sample-3",
+                    "position": 3,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 300,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-video-bbb",
+                      "name": "샘플 영상 (Big Buck Bunny)",
+                      "kind": "video",
+                      "mime": "video/mp4",
+                      "url": "/media/seed-sample-video.mp4",
+                      "width": 640,
+                      "height": 360
+                    }
+                  },
+                  {
+                    "id": "pli-sample-4",
+                    "position": 4,
+                    "durationSeconds": 10,
+                    "fitMode": "contain",
+                    "transitionMs": 500,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-poster-class",
+                      "name": "시민 체험 교실 포스터",
+                      "kind": "image",
+                      "mime": "image/png",
+                      "url": "/media/seed-poster-class.png",
+                      "width": 1920,
+                      "height": 1080
+                    }
+                  },
+                  {
+                    "id": "pli-sample-5",
+                    "position": 5,
+                    "durationSeconds": 12,
+                    "fitMode": "contain",
+                    "transitionMs": 300,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-notice",
+                      "name": "오늘의 안내 (샘플 웹페이지)",
+                      "kind": "url",
+                      "mime": null,
+                      "url": "/sample/notice.html",
+                      "width": null,
+                      "height": null
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "displayId": "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef",
+              "playlistId": "eb6b0ec0-878c-4869-83b0-e4d4e4e5638b",
+              "playlist": {
+                "id": "eb6b0ec0-878c-4869-83b0-e4d4e4e5638b",
+                "name": "4번 화면 URL 단독",
+                "description": "다중 모니터 URL 브라우저 검증용",
+                "items": [
+                  {
+                    "id": "a3c45859-67d1-44e0-b6fe-ee0bdc48c582",
+                    "position": 1,
+                    "durationSeconds": 30,
+                    "transitionMs": 300,
+                    "enabled": true,
+                    "content": {
+                      "id": "ct-sample-notice",
+                      "name": "오늘의 안내 (샘플 웹페이지)",
+                      "kind": "url",
+                      "mime": null,
+                      "url": "/sample/notice.html",
+                      "width": null,
+                      "height": null
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "groupPlaylist": {
+            "id": "pl-sample-lobby",
+            "name": "로비 기본 순환",
+            "description": "기관 로비에서 이미지, 영상, 안내 웹페이지를 순서대로 재생합니다.",
+            "items": [
+              {
+                "id": "pli-sample-1",
+                "position": 1,
+                "durationSeconds": 10,
+                "fitMode": "contain",
+                "transitionMs": 500,
+                "enabled": true,
+                "content": {
+                  "id": "ct-sample-poster-autumn",
+                  "name": "가을 문화 행사 포스터",
+                  "kind": "image",
+                  "mime": "image/png",
+                  "url": "/media/seed-poster-autumn.png",
+                  "width": 1920,
+                  "height": 1080
+                }
+              },
+              {
+                "id": "pli-sample-2",
+                "position": 2,
+                "durationSeconds": 10,
+                "fitMode": "contain",
+                "transitionMs": 500,
+                "enabled": true,
+                "content": {
+                  "id": "ct-sample-poster-welcome",
+                  "name": "안내센터 안내",
+                  "kind": "image",
+                  "mime": "image/png",
+                  "url": "/media/seed-poster-welcome.png",
+                  "width": 1080,
+                  "height": 1920
+                }
+              },
+              {
+                "id": "pli-sample-3",
+                "position": 3,
+                "durationSeconds": 10,
+                "fitMode": "contain",
+                "transitionMs": 300,
+                "enabled": true,
+                "content": {
+                  "id": "ct-sample-video-bbb",
+                  "name": "샘플 영상 (Big Buck Bunny)",
+                  "kind": "video",
+                  "mime": "video/mp4",
+                  "url": "/media/seed-sample-video.mp4",
+                  "width": 640,
+                  "height": 360
+                }
+              },
+              {
+                "id": "pli-sample-4",
+                "position": 4,
+                "durationSeconds": 10,
+                "fitMode": "contain",
+                "transitionMs": 500,
+                "enabled": true,
+                "content": {
+                  "id": "ct-sample-poster-class",
+                  "name": "시민 체험 교실 포스터",
+                  "kind": "image",
+                  "mime": "image/png",
+                  "url": "/media/seed-poster-class.png",
+                  "width": 1920,
+                  "height": 1080
+                }
+              },
+              {
+                "id": "pli-sample-5",
+                "position": 5,
+                "durationSeconds": 12,
+                "fitMode": "contain",
+                "transitionMs": 300,
+                "enabled": true,
+                "content": {
+                  "id": "ct-sample-notice",
+                  "name": "오늘의 안내 (샘플 웹페이지)",
+                  "kind": "url",
+                  "mime": null,
+                  "url": "/sample/notice.html",
+                  "width": null,
+                  "height": null
+                }
+              }
+            ]
+          },
+          "dwellMs": 3000
+        },
+        "plans": [
+          {
+            "displayId": "d9e8b66c-6ecb-42ed-9040-5d5875e66907",
+            "displayName": "로비 안내 화면 · 화면",
+            "siteId": "ec9af4d7-5cb6-4fa1-a434-973c61e3b75d",
+            "at": "2026-11-27T21:11:09.480Z",
+            "atMs": 1795813869480,
+            "mode": "synchronized-cycle",
+            "epochMs": 1795813866796,
+            "dwellMs": 3000,
+            "imageCount": 5,
+            "itemCount": 5,
+            "displayCount": 4,
+            "imageIndex": 0,
+            "imageId": "ct-sample-poster-autumn",
+            "contentId": "ct-sample-poster-autumn",
+            "kind": "image",
+            "content": {
+              "id": "ct-sample-poster-autumn",
+              "name": "가을 문화 행사 포스터",
+              "kind": "image",
+              "mime": "image/png",
+              "url": "/media/seed-poster-autumn.png",
+              "width": 1920,
+              "height": 1080
+            },
+            "contentUrl": "/media/seed-poster-autumn.png",
+            "requiresNetwork": false,
+            "itemId": "pli-sample-1",
+            "image": {
+              "id": "ct-sample-poster-autumn",
+              "name": "가을 문화 행사 포스터",
+              "kind": "image",
+              "mime": "image/png",
+              "url": "/media/seed-poster-autumn.png",
+              "width": 1920,
+              "height": 1080,
+              "filename": "가을 문화 행사 포스터",
+              "displayUrl": "/media/seed-poster-autumn.png"
+            },
+            "imageUrl": "/media/seed-poster-autumn.png",
+            "rotation": 0,
+            "fit": "contain",
+            "opacity": 1,
+            "transitionMs": 500,
+            "slot": 0,
+            "slotId": "slot-1",
+            "slotRect": {
+              "x": 0,
+              "y": 0,
+              "w": 0.5,
+              "h": 0.5
+            },
+            "cycleIndex": 0,
+            "offsetMs": 2684,
+            "slotStartMs": 1795813866796,
+            "slotStartAt": "2026-11-27T21:11:06.796Z",
+            "nextChangeAtMs": 1795813869796,
+            "nextChangeAt": "2026-11-27T21:11:09.796Z",
+            "static": false,
+            "placeholder": false,
+            "viewport": {
+              "width": 1280,
+              "height": 720
+            },
+            "warnings": [
+              {
+                "code": "MORE_IMAGES_THAN_DISPLAYS",
+                "severity": "info",
+                "path": "playlist.items",
+                "message": "5 images for 4 displays; the image window rotates."
+              },
+              {
+                "code": "DISPLAY_OFFLINE",
+                "severity": "warning",
+                "path": "display",
+                "message": "Display d9e8b66c-6ecb-42ed-9040-5d5875e66907 is pending; showing cached plan."
+              }
+            ],
+            "sourceRect": {
+              "x": 0,
+              "y": 0,
+              "w": 1920,
+              "h": 1080
+            },
+            "destinationRect": {
+              "x": 0,
+              "y": 0,
+              "w": 1280,
+              "h": 720
+            },
+            "letterbox": true
+          },
+          {
+            "displayId": "50a7a565-656d-481f-b0fb-ee4ecb9c23a0",
+            "displayName": "화면 2",
+            "siteId": "ec9af4d7-5cb6-4fa1-a434-973c61e3b75d",
+            "at": "2026-11-27T21:11:09.480Z",
+            "atMs": 1795813869480,
+            "mode": "synchronized-cycle",
+            "epochMs": 1795813866796,
+            "dwellMs": 3000,
+            "imageCount": 5,
+            "itemCount": 5,
+            "displayCount": 4,
+            "imageIndex": 1,
+            "imageId": "ct-sample-poster-welcome",
+            "contentId": "ct-sample-poster-welcome",
+            "kind": "image",
+            "content": {
+              "id": "ct-sample-poster-welcome",
+              "name": "안내센터 안내",
+              "kind": "image",
+              "mime": "image/png",
+              "url": "/media/seed-poster-welcome.png",
+              "width": 1080,
+              "height": 1920
+            },
+            "contentUrl": "/media/seed-poster-welcome.png",
+            "requiresNetwork": false,
+            "itemId": "pli-sample-2",
+            "image": {
+              "id": "ct-sample-poster-welcome",
+              "name": "안내센터 안내",
+              "kind": "image",
+              "mime": "image/png",
+              "url": "/media/seed-poster-welcome.png",
+              "width": 1080,
+              "height": 1920,
+              "filename": "안내센터 안내",
+              "displayUrl": "/media/seed-poster-welcome.png"
+            },
+            "imageUrl": "/media/seed-poster-welcome.png",
+            "rotation": 0,
+            "fit": "contain",
+            "opacity": 1,
+            "transitionMs": 500,
+            "slot": 0,
+            "slotId": "slot-2",
+            "slotRect": {
+              "x": 0.5,
+              "y": 0,
+              "w": 0.5,
+              "h": 0.5
+            },
+            "cycleIndex": 0,
+            "offsetMs": 2684,
+            "slotStartMs": 1795813866796,
+            "slotStartAt": "2026-11-27T21:11:06.796Z",
+            "nextChangeAtMs": 1795813869796,
+            "nextChangeAt": "2026-11-27T21:11:09.796Z",
+            "static": false,
+            "placeholder": false,
+            "viewport": {
+              "width": 1280,
+              "height": 720
+            },
+            "warnings": [
+              {
+                "code": "MORE_IMAGES_THAN_DISPLAYS",
+                "severity": "info",
+                "path": "playlist.items",
+                "message": "5 images for 4 displays; the image window rotates."
+              },
+              {
+                "code": "DISPLAY_OFFLINE",
+                "severity": "warning",
+                "path": "display",
+                "message": "Display 50a7a565-656d-481f-b0fb-ee4ecb9c23a0 is pending; showing cached plan."
+              },
+              {
+                "code": "ASPECT_MISMATCH",
+                "severity": "warning",
+                "path": "image",
+                "message": "Image aspect differs from the 1280x720 display by 68.4%.",
+                "details": {
+                  "imageId": "ct-sample-poster-welcome",
+                  "imageAspect": 0.5625,
+                  "targetAspect": 1.7777777777777777,
+                  "difference": 0.68359375
+                }
+              }
+            ],
+            "sourceRect": {
+              "x": 0,
+              "y": 0,
+              "w": 1080,
+              "h": 1920
+            },
+            "destinationRect": {
+              "x": 437.5,
+              "y": 0,
+              "w": 405,
+              "h": 720
+            },
+            "letterbox": true
+          },
+          {
+            "displayId": "3ca589cb-4b66-4ba2-8637-f70362b78b4e",
+            "displayName": "화면 3",
+            "siteId": "ec9af4d7-5cb6-4fa1-a434-973c61e3b75d",
+            "at": "2026-11-27T21:11:09.480Z",
+            "atMs": 1795813869480,
+            "mode": "synchronized-cycle",
+            "epochMs": 1795813866796,
+            "dwellMs": 3000,
+            "imageCount": 5,
+            "itemCount": 5,
+            "displayCount": 4,
+            "imageIndex": 2,
+            "imageId": "ct-sample-video-bbb",
+            "contentId": "ct-sample-video-bbb",
+            "kind": "video",
+            "content": {
+              "id": "ct-sample-video-bbb",
+              "name": "샘플 영상 (Big Buck Bunny)",
+              "kind": "video",
+              "mime": "video/mp4",
+              "url": "/media/seed-sample-video.mp4",
+              "width": 640,
+              "height": 360
+            },
+            "contentUrl": "/media/seed-sample-video.mp4",
+            "requiresNetwork": false,
+            "itemId": "pli-sample-3",
+            "image": {
+              "id": "ct-sample-video-bbb",
+              "name": "샘플 영상 (Big Buck Bunny)",
+              "kind": "video",
+              "mime": "video/mp4",
+              "url": "/media/seed-sample-video.mp4",
+              "width": 640,
+              "height": 360,
+              "filename": "샘플 영상 (Big Buck Bunny)",
+              "displayUrl": "/media/seed-sample-video.mp4"
+            },
+            "imageUrl": "/media/seed-sample-video.mp4",
+            "rotation": 0,
+            "fit": "contain",
+            "opacity": 1,
+            "transitionMs": 300,
+            "slot": 0,
+            "slotId": "slot-3",
+            "slotRect": {
+              "x": 0,
+              "y": 0.5,
+              "w": 0.5,
+              "h": 0.5
+            },
+            "cycleIndex": 0,
+            "offsetMs": 2684,
+            "slotStartMs": 1795813866796,
+            "slotStartAt": "2026-11-27T21:11:06.796Z",
+            "nextChangeAtMs": 1795813869796,
+            "nextChangeAt": "2026-11-27T21:11:09.796Z",
+            "static": false,
+            "placeholder": false,
+            "viewport": {
+              "width": 1280,
+              "height": 720
+            },
+            "warnings": [
+              {
+                "code": "MORE_IMAGES_THAN_DISPLAYS",
+                "severity": "info",
+                "path": "playlist.items",
+                "message": "5 images for 4 displays; the image window rotates."
+              },
+              {
+                "code": "DISPLAY_OFFLINE",
+                "severity": "warning",
+                "path": "display",
+                "message": "Display 3ca589cb-4b66-4ba2-8637-f70362b78b4e is pending; showing cached plan."
+              }
+            ],
+            "sourceRect": {
+              "x": 0,
+              "y": 0,
+              "w": 640,
+              "h": 360
+            },
+            "destinationRect": {
+              "x": 0,
+              "y": 0,
+              "w": 1280,
+              "h": 720
+            },
+            "letterbox": true
+          },
+          {
+            "displayId": "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef",
+            "displayName": "화면 4",
+            "siteId": "ec9af4d7-5cb6-4fa1-a434-973c61e3b75d",
+            "at": "2026-11-27T21:11:09.480Z",
+            "atMs": 1795813869480,
+            "mode": "synchronized-cycle",
+            "epochMs": 1795813866796,
+            "dwellMs": 3000,
+            "imageCount": 1,
+            "itemCount": 1,
+            "displayCount": 4,
+            "imageIndex": 0,
+            "imageId": "ct-sample-notice",
+            "contentId": "ct-sample-notice",
+            "kind": "url",
+            "content": {
+              "id": "ct-sample-notice",
+              "name": "오늘의 안내 (샘플 웹페이지)",
+              "kind": "url",
+              "mime": null,
+              "url": "/sample/notice.html",
+              "width": null,
+              "height": null
+            },
+            "contentUrl": "/sample/notice.html",
+            "requiresNetwork": true,
+            "itemId": "a3c45859-67d1-44e0-b6fe-ee0bdc48c582",
+            "image": null,
+            "imageUrl": null,
+            "rotation": 0,
+            "fit": "cover",
+            "opacity": 1,
+            "transitionMs": 300,
+            "slot": 0,
+            "slotId": "slot-4",
+            "slotRect": {
+              "x": 0.5,
+              "y": 0.5,
+              "w": 0.5,
+              "h": 0.5
+            },
+            "cycleIndex": 0,
+            "offsetMs": 2684,
+            "slotStartMs": 1795813866796,
+            "slotStartAt": "2026-11-27T21:11:06.796Z",
+            "nextChangeAtMs": null,
+            "nextChangeAt": null,
+            "static": true,
+            "placeholder": false,
+            "viewport": {
+              "width": 1280,
+              "height": 720
+            },
+            "warnings": [
+              {
+                "code": "SINGLE_IMAGE",
+                "severity": "info",
+                "path": "playlist.items",
+                "message": "One image is repeated on every display and stays static."
+              },
+              {
+                "code": "DISPLAY_OFFLINE",
+                "severity": "warning",
+                "path": "display",
+                "message": "Display 303de83a-d1cd-4dd2-a45f-8d0ef05d88ef is pending; showing cached plan."
+              }
+            ],
+            "sourceRect": null,
+            "destinationRect": {
+              "x": 0,
+              "y": 0,
+              "w": 1280,
+              "h": 720
+            }
+          }
+        ],
+        "atMs": 1795813869480,
+        "serverTime": "2026-11-27T21:11:09.480Z",
+        "layoutValidation": []
+      }
+    }
+  },
   "timing": {
     "before": {
-      "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-        "imageId": "ct-sample-poster-welcome",
-        "atMs": 1795518784138,
-        "fit": "contain",
-        "rotation": 0,
-        "nextChangeAtMs": 1795518786092
-      },
-      "cccf09d4-2cc0-4860-ab4d-27b897891fe8": {
+      "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
         "imageId": "ct-sample-video-bbb",
-        "atMs": 1795518784138,
+        "contentId": "ct-sample-video-bbb",
+        "kind": "video",
+        "contentUrl": "/media/seed-sample-video.mp4",
+        "atMs": 1795813873834.8333,
         "fit": "contain",
         "rotation": 0,
-        "nextChangeAtMs": 1795518786092
+        "nextChangeAtMs": 1795813875796
       },
-      "a665f288-4e9a-4216-a514-6df5d7c1191f": {
+      "50a7a565-656d-481f-b0fb-ee4ecb9c23a0": {
         "imageId": "ct-sample-poster-class",
-        "atMs": 1795518784138,
+        "contentId": "ct-sample-poster-class",
+        "kind": "image",
+        "contentUrl": "/media/seed-poster-class.png",
+        "atMs": 1795813873834.8333,
         "fit": "contain",
         "rotation": 0,
-        "nextChangeAtMs": 1795518786092
+        "nextChangeAtMs": 1795813875796
       },
-      "c1aa3599-51ff-47c0-a202-f1537fedb210": {
-        "imageId": "ct-sample-poster-welcome",
-        "atMs": 1795518784138,
+      "3ca589cb-4b66-4ba2-8637-f70362b78b4e": {
+        "imageId": "ct-sample-notice",
+        "contentId": "ct-sample-notice",
+        "kind": "url",
+        "contentUrl": "/sample/notice.html",
+        "atMs": 1795813873834.8333,
+        "fit": "contain",
+        "rotation": 0,
+        "nextChangeAtMs": 1795813875796
+      },
+      "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef": {
+        "imageId": "ct-sample-notice",
+        "contentId": "ct-sample-notice",
+        "kind": "url",
+        "contentUrl": "/sample/notice.html",
+        "atMs": 1795813873834.8333,
         "fit": "cover",
         "rotation": 0,
         "nextChangeAtMs": null
       }
     },
     "after": {
-      "3c3d27fc-fc37-4ce1-b146-47d762099c33": {
-        "imageId": "ct-sample-video-bbb",
-        "atMs": 1795518787134,
-        "fit": "contain",
-        "rotation": 0,
-        "nextChangeAtMs": 1795518789092
-      },
-      "cccf09d4-2cc0-4860-ab4d-27b897891fe8": {
+      "d9e8b66c-6ecb-42ed-9040-5d5875e66907": {
         "imageId": "ct-sample-poster-class",
-        "atMs": 1795518787134,
+        "contentId": "ct-sample-poster-class",
+        "kind": "image",
+        "contentUrl": "/media/seed-poster-class.png",
+        "atMs": 1795813876842.8333,
         "fit": "contain",
         "rotation": 0,
-        "nextChangeAtMs": 1795518789092
+        "nextChangeAtMs": 1795813878796
       },
-      "a665f288-4e9a-4216-a514-6df5d7c1191f": {
+      "50a7a565-656d-481f-b0fb-ee4ecb9c23a0": {
+        "imageId": "ct-sample-notice",
+        "contentId": "ct-sample-notice",
+        "kind": "url",
+        "contentUrl": "/sample/notice.html",
+        "atMs": 1795813876842.8333,
+        "fit": "contain",
+        "rotation": 0,
+        "nextChangeAtMs": 1795813878796
+      },
+      "3ca589cb-4b66-4ba2-8637-f70362b78b4e": {
         "imageId": "ct-sample-poster-autumn",
-        "atMs": 1795518787134,
+        "contentId": "ct-sample-poster-autumn",
+        "kind": "image",
+        "contentUrl": "/media/seed-poster-autumn.png",
+        "atMs": 1795813876842.8333,
         "fit": "contain",
         "rotation": 0,
-        "nextChangeAtMs": 1795518789092
+        "nextChangeAtMs": 1795813878796
       },
-      "c1aa3599-51ff-47c0-a202-f1537fedb210": {
-        "imageId": "ct-sample-poster-welcome",
-        "atMs": 1795518787134,
+      "303de83a-d1cd-4dd2-a45f-8d0ef05d88ef": {
+        "imageId": "ct-sample-notice",
+        "contentId": "ct-sample-notice",
+        "kind": "url",
+        "contentUrl": "/sample/notice.html",
+        "atMs": 1795813876842.8333,
         "fit": "cover",
         "rotation": 0,
         "nextChangeAtMs": null
       }
     },
     "changed": true,
-    "serverOffsetMs": 0
-  }
+    "serverOffsetMs": -0.16666666666666666
+  },
+  "physicalBindingStatus": "NOT_AVAILABLE_STABLE_MONITOR_ID"
 }

@@ -38,6 +38,11 @@ export function buildPlayerWindowTargets(basePlayerUrl, screenTargets) {
   });
 }
 
+export function hasCompletePlayerScreenAssignment(expectedDisplayCount, screenTargets) {
+  return Number.isInteger(expectedDisplayCount) && expectedDisplayCount > 0 &&
+    Array.isArray(screenTargets) && screenTargets.length === expectedDisplayCount;
+}
+
 function windowTargetKey(target) {
   if (!target || typeof target.displayId !== 'string' || typeof target.nativeMonitorId !== 'string') return null;
   const bounds = target.bounds;

@@ -2,7 +2,7 @@
 import { Router } from 'express';
 import type { AppConfig } from '../config.js';
 import { all, get, type DB } from '../db.js';
-import { readPlayerState, requestPlayerLaunch, requestPlayerStop } from '../player-control.js';
+import { readPlayerState, requestPlayerLaunch, requestPlayerStop, UnsupportedPlayerLaunchError } from '../player-control.js';
 import type { DeviceRow } from '../types.js';
 
 export function playerControlRoutes(db: DB, config: AppConfig): Router {
@@ -10,10 +10,15 @@ export function playerControlRoutes(db: DB, config: AppConfig): Router {
 
   router.get('/state', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ player: readPlayerState(config.dataDir) });
+    res.json({ player: { ...readPlayerState(config.dataDir), launchSupported: config.role === 'all' } });
   });
 
   router.post('/launch', (req, res) => {
+    if (config.role !== 'all') {
+      const error = new UnsupportedPlayerLaunchError();
+      res.status(error.status).json({ error: error.message, code: error.code });
+      return;
+    }
     const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId.trim() : '';
     if (!deviceId) {
       res.status(400).json({ error: '재생기를 실행할 기기를 선택해 주세요.' });
@@ -45,6 +50,11 @@ export function playerControlRoutes(db: DB, config: AppConfig): Router {
   });
 
   router.post('/stop', (_req, res) => {
+    if (config.role !== 'all') {
+      const error = new UnsupportedPlayerLaunchError();
+      res.status(error.status).json({ error: error.message, code: error.code });
+      return;
+    }
     const result = requestPlayerStop(config);
     res.status(202).json({
       ok: true,

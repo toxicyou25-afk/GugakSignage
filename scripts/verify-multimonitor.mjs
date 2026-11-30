@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright-core';
 
@@ -200,6 +201,45 @@ try {
     if (!response.ok || !data.device?.id) throw new Error(data.error || '검증용 PC B를 만들지 못했습니다.');
     return data.device.id;
   });
+  const remoteMonitorSnapshot = [{
+    stableId: 'BROWSER-REMOTE-PRIMARY',
+    bindingId: 'MONITOR\\BROWSER-REMOTE-PRIMARY',
+    deviceName: '\\\\.\\DISPLAY1',
+    friendlyName: 'Remote verification display',
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    orientation: 'landscape', primary: true, attached: true,
+  }];
+  const pairing = await admin.evaluate(async (deviceId) => {
+    const result = await (await fetch(`/api/devices/${encodeURIComponent(deviceId)}`)).json();
+    return result.device?.pairingCode || result.pairingCode || null;
+  }, secondDeviceId);
+  if (!pairing) throw new Error('원격 검증 Player 등록 코드를 받지 못했습니다.');
+  const remoteRegistration = await admin.evaluate(async ({ code, hardwareId }) => {
+    const response = await fetch('/api/player/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, hardwareId }),
+    });
+    return { status: response.status, body: await response.json() };
+  }, { code: pairing, hardwareId: 'browser-verification-remote-host' });
+  if (remoteRegistration.status !== 200 || !remoteRegistration.body.token) {
+    throw new Error(`원격 검증 Player 등록 실패: ${JSON.stringify(remoteRegistration)}`);
+  }
+  const monitorReport = await admin.evaluate(async ({ token, monitors }) => {
+    const response = await fetch('/api/player/native-monitors', {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ monitors }),
+    });
+    return { status: response.status, body: await response.json() };
+  }, { token: remoteRegistration.body.token, monitors: remoteMonitorSnapshot });
+  if (monitorReport.status !== 200) throw new Error(`원격 모니터 정보 보고 실패: ${JSON.stringify(monitorReport)}`);
+  const testDatabase = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+  try {
+    testDatabase.prepare('UPDATE devices SET last_host_local = 0 WHERE id = ?').run(secondDeviceId);
+  } finally {
+    testDatabase.close();
+  }
   // Device creation adds a migration display; saving the current 4-screen
   // draft removes that temporary extra screen and refreshes the PC choices.
   await admin.click('.topology-config button[type=submit]');
@@ -218,7 +258,12 @@ try {
   if (await screenDeviceSelects.count() !== 4) throw new Error('화면별 PC 선택 UI가 4개 표시되지 않았습니다.');
   await fourth.locator('[data-screen-device]').selectOption(secondDeviceId);
   const remoteMonitorPickerDisabled = await fourth.locator('[data-screen-native-monitor]').isDisabled();
-  if (!remoteMonitorPickerDisabled) throw new Error('모니터 정보가 보고되지 않은 원격 Player에서 관리자 PC 모니터가 선택지로 노출되었습니다.');
+  if (remoteMonitorPickerDisabled) throw new Error('보고된 원격 Player 모니터가 선택할 수 없습니다.');
+  const remoteMonitorOption = await fourth.locator('[data-screen-native-monitor] option').evaluateAll((options) =>
+    options.map((option) => option.value).find((value) => value.startsWith('MONITOR\\')) || '',
+  );
+  if (remoteMonitorOption !== 'MONITOR\\BROWSER-REMOTE-PRIMARY') throw new Error('선택 목록이 해당 원격 Player의 보고된 물리 모니터를 포함하지 않습니다.');
+  await fourth.locator('[data-screen-native-monitor]').selectOption(remoteMonitorOption);
   await fourth.locator('[data-topology-action=save-screen]').click();
   await admin.waitForFunction((secondId) =>
     document.querySelectorAll('.screen-assignment')[3]?.querySelector('[data-screen-device]')?.value === secondId,
@@ -228,7 +273,7 @@ try {
     const detail = await (await fetch(`/api/sites/${sites.sites[0].id}`)).json();
     return detail.groups[0].displays.map((display) => ({ deviceId: display.device_id, nativeMonitorId: display.nativeMonitorId }));
   });
-  if (explicitMapping[3].deviceId !== secondDeviceId || explicitMapping[3].nativeMonitorId !== null || explicitMapping.slice(0, 3).some((value) => value.deviceId !== deviceValue)) {
+  if (explicitMapping[3].deviceId !== secondDeviceId || explicitMapping[3].nativeMonitorId !== remoteMonitorOption || explicitMapping.slice(0, 3).some((value) => value.deviceId !== deviceValue)) {
     throw new Error(`화면별 명시적 PC 재배정이 반영되지 않았습니다: ${JSON.stringify(explicitMapping)}`);
   }
   await admin.click('.topology-config button[type=submit]');
@@ -241,7 +286,7 @@ try {
   if (JSON.stringify(savedMapping) !== JSON.stringify(explicitMapping)) {
     throw new Error(`그룹 저장이 화면별 PC 배정을 덮어썼습니다: ${JSON.stringify(savedMapping)}`);
   }
-  report.deviceMapping = { initialMapping, explicitMapping, savedMapping, remoteMonitorPickerDisabled };
+  report.deviceMapping = { initialMapping, explicitMapping, savedMapping, remoteMonitorPickerDisabled, remoteMonitorAssigned: explicitMapping[3].nativeMonitorId === remoteMonitorOption };
   step('화면별 PC 재배정 뒤 그룹 저장에서 기존 매핑 보존', report.deviceMapping);
 
   const refreshedFourth = admin.locator('.screen-assignment').nth(3);

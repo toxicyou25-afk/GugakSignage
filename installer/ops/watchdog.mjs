@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import fs from 'node:fs';
 import path from 'node:path';
+import https from 'node:https';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
   createFullscreenPlayerWindows,
+  hasCompletePlayerScreenAssignment,
   playerWindowTargetsAreCurrent,
   readTargetsForPlayerReconciliation,
   selectPlayerHealthTargets,
@@ -13,12 +15,14 @@ import {
 import { classifyPlayerState } from './watchdog-health.mjs';
 import { openAdminOnStartup } from './admin-startup.mjs';
 import { verifyAdoptedPlayerStillOwned, verifyPlayerProcessIdentity } from './player-adoption.mjs';
+import { resolveWatchdogRole } from './watchdog-role.mjs';
 import {
   clearPlayerCommand,
   desiredAfterBrowserExit,
   isPlayerCommandCurrent,
   readPlayerCommand,
   readPlayerState,
+  readScreenTargetAssignment,
   readServerInstance,
   writePlayerState as persistPlayerState,
 } from './player-state.mjs';
@@ -28,6 +32,8 @@ const execFileAsync = promisify(execFile);
 const installDir = path.resolve(import.meta.dirname, '..');
 const configPath = path.join(installDir, 'install.json');
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
+const roleConfig = resolveWatchdogRole(config);
+const { role, serverEntry, healthService, healthPort, healthUrl, healthCaFile, playerUrl: configuredPlayerUrl, playerAutoStart, managerUrl, managerCaFile } = roleConfig;
 const configuredWatchdog = config.watchdog || {};
 const watchdogConfig = {
   healthIntervalMs: 5000,
@@ -174,11 +180,14 @@ let lastBrowserStateKind = null;
 let lastBrowserResponsive = null;
 let previousServerChecked = false;
 const adminStartupState = { attempted: false };
+const playerStartupState = { attempted: false };
 let playerDesired = persistedPlayerState.desired === 'running' ? 'running' : 'stopped';
-let playerDeviceId = persistedPlayerState.deviceId;
-let playerUrl = persistedPlayerState.playerUrl || config.playerUrl;
-let playerScreenTargets = persistedPlayerState.screenTargets || [];
-let playerWindowSetupPending = playerScreenTargets.length > 0;
+const persistedAssignment = role === 'player-host' ? readScreenTargetAssignment(config.dataDir) : null;
+let playerDeviceId = persistedAssignment?.deviceId || persistedPlayerState.deviceId;
+let playerUrl = role === 'player-host' ? configuredPlayerUrl : (persistedPlayerState.playerUrl || configuredPlayerUrl);
+let playerScreenTargets = persistedAssignment?.screenTargets || persistedPlayerState.screenTargets || [];
+let playerExpectedDisplayCount = persistedAssignment?.logicalDisplayCount ?? playerScreenTargets.length;
+let playerWindowSetupPending = playerExpectedDisplayCount > 0;
 let playerWindowConfiguredTargets = null;
 let lastScreenWindowCheckAt = 0;
 let playerLastError = persistedPlayerState.lastError;
@@ -347,8 +356,31 @@ async function retainFallbackCanvas(existingTargets) {
 
 async function configurePlayerWindows(existingTargets) {
   if (!playerScreenTargets.length) {
+    if (playerExpectedDisplayCount > 0) {
+      const fallback = await retainFallbackCanvas(existingTargets);
+      playerWindowSetupPending = true;
+      playerWindowConfiguredTargets = null;
+      playerLastError = '모니터별 배정이 모두 완료될 때까지 기본 화면으로 재생합니다.';
+      writeLog(fallback.success ? 'WARN' : 'ERROR', 'no physical monitor bindings are available for assigned logical displays; retaining fallback canvas', {
+        expectedDisplays: playerExpectedDisplayCount,
+      });
+      writeState();
+      writePlayerState();
+      return false;
+    }
+    if (playerWindowSetupPending) {
+      const result = await retainFallbackCanvas(existingTargets);
+      if (!result.success) {
+        playerLastError = '이전 모니터별 재생 창을 정리하지 못했습니다.';
+        writeState();
+        writePlayerState();
+        return false;
+      }
+      writeLog('INFO', 'cleared remote display assignments and closed stale player windows');
+    }
     playerWindowSetupPending = false;
     playerWindowConfiguredTargets = null;
+    playerLastError = null;
     return true;
   }
   lastScreenWindowCheckAt = Date.now();
@@ -384,7 +416,8 @@ async function configurePlayerWindows(existingTargets) {
     }
     targets.push({ ...assignment, bounds: monitor.bounds });
   }
-  const complete = missing.length === 0 && targets.length === playerScreenTargets.length;
+  const complete = hasCompletePlayerScreenAssignment(playerExpectedDisplayCount, playerScreenTargets) &&
+    missing.length === 0 && targets.length === playerScreenTargets.length;
   const targetRead = await readTargetsForPlayerReconciliation(existingTargets, readCdpTargets);
   if (!targetRead.targets) {
     playerWindowSetupPending = true;
@@ -474,7 +507,7 @@ async function configurePlayerWindows(existingTargets) {
 
 let playerWindowReconcilePromise = null;
 async function ensurePlayerWindows(existingTargets) {
-  if (!playerScreenTargets.length) return;
+  if (!playerScreenTargets.length && !playerWindowSetupPending) return;
   if (playerWindowReconcilePromise) return playerWindowReconcilePromise;
   const intervalMs = Number.isFinite(watchdogConfig.monitorCheckIntervalMs) ? watchdogConfig.monitorCheckIntervalMs : 30000;
   if (!playerWindowSetupPending && Date.now() - lastScreenWindowCheckAt < intervalMs) return;
@@ -483,6 +516,28 @@ async function ensurePlayerWindows(existingTargets) {
     playerWindowReconcilePromise = null;
   });
   return playerWindowReconcilePromise;
+}
+
+function refreshPersistedScreenTargets() {
+  if (role !== 'player-host') return;
+  const assignment = readScreenTargetAssignment(config.dataDir);
+  if (!assignment) return;
+  const next = JSON.stringify(assignment.screenTargets);
+  if (assignment.deviceId === playerDeviceId && next === JSON.stringify(playerScreenTargets) &&
+      assignment.logicalDisplayCount === playerExpectedDisplayCount) return;
+  playerDeviceId = assignment.deviceId;
+  playerScreenTargets = assignment.screenTargets;
+  playerExpectedDisplayCount = assignment.logicalDisplayCount;
+  playerWindowSetupPending = true;
+  playerWindowConfiguredTargets = null;
+  lastScreenWindowCheckAt = 0;
+  writeLog('INFO', 'Manager screen assignments updated from protected local state', {
+    deviceId: playerDeviceId,
+    assignedDisplays: playerScreenTargets.length,
+  });
+  writeState();
+  writePlayerState();
+  if (browser) void ensurePlayerWindows();
 }
 
 function resetPlayerAdoption(reason) {
@@ -716,13 +771,21 @@ async function startServer(reason) {
   serverRestartTimer = null;
   try {
     if (await adoptPreviousServer()) return;
-    const child = spawn(config.nodePath || process.execPath, [path.join(installDir, 'dist', 'server.js')], {
+    const childEnvironment = {
+      ...process.env,
+      GUGAK_ENV_FILE: config.envFile,
+      GUGAK_INSTALLED: '1',
+    };
+    if (role === 'player-host') {
+      childEnvironment.GUGAK_MANAGER_URL = managerUrl;
+      if (managerCaFile) {
+        childEnvironment.GUGAK_TLS_CA_FILE = managerCaFile;
+        childEnvironment.NODE_EXTRA_CA_CERTS = managerCaFile;
+      }
+    }
+    const child = spawn(config.nodePath || process.execPath, [path.join(installDir, 'dist', serverEntry)], {
       cwd: installDir,
-      env: {
-        ...process.env,
-        GUGAK_ENV_FILE: config.envFile,
-        GUGAK_INSTALLED: '1',
-      },
+      env: childEnvironment,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: false,
@@ -1026,12 +1089,34 @@ async function replaceBrowser(reason) {
 }
 
 async function checkServerHealth() {
-  const response = await fetch('http://127.0.0.1:' + config.port + '/api/health', {
-    signal: AbortSignal.timeout(2500),
-  });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
-  const data = await response.json();
-  if (!data.ok || data.service !== 'gugak-signage') throw new Error('unexpected health payload');
+  let data;
+  if (healthUrl && healthCaFile) {
+    data = await new Promise((resolve, reject) => {
+      const request = https.get(healthUrl, { ca: fs.readFileSync(healthCaFile) }, (response) => {
+        const chunks = [];
+        let length = 0;
+        response.on('data', (chunk) => {
+          length += chunk.length;
+          if (length > 16 * 1024) { response.destroy(new Error('health response too large')); return; }
+          chunks.push(chunk);
+        });
+        response.once('end', () => {
+          if (response.statusCode < 200 || response.statusCode >= 300) { reject(new Error('HTTP ' + response.statusCode)); return; }
+          try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { reject(new Error('invalid health payload')); }
+        });
+        response.once('error', reject);
+      });
+      request.setTimeout(2500, () => request.destroy(new Error('health request timed out')));
+      request.once('error', reject);
+    });
+  } else {
+    const response = await fetch('http://127.0.0.1:' + healthPort + '/api/health', {
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    data = await response.json();
+  }
+  if (!data.ok || data.service !== healthService) throw new Error('unexpected health payload');
 }
 
 async function evaluatePage(webSocketDebuggerUrl) {
@@ -1139,6 +1224,22 @@ async function superviseServer() {
     const instanceId = refreshCurrentServerInstance();
     if (instanceId && instanceId !== instanceBefore) {
       writeLog('INFO', 'current server instance recorded', { serverPid: server?.pid, serverInstanceId: instanceId });
+      writeState();
+    }
+    if (role === 'player-host' && playerAutoStart && !playerStartupState.attempted) {
+      playerStartupState.attempted = true;
+      playerDesired = 'running';
+      playerDeviceId = null;
+      playerUrl = configuredPlayerUrl;
+      playerScreenTargets = [];
+      playerWindowSetupPending = false;
+      playerWindowConfiguredTargets = null;
+      lastScreenWindowCheckAt = 0;
+      playerLastError = null;
+      writeLog('INFO', 'Player Host role auto-starts its local Player page after health is ready', { playerUrl });
+      writeState();
+      writePlayerState();
+      void startBrowser('player-host-auto-start');
     }
     if (!adminStartupState.attempted) {
       void openAdminOnStartup({
@@ -1256,6 +1357,7 @@ const browserTimer = setInterval(() => {
 
 const controlTimer = setInterval(() => {
   if (fs.existsSync(stopRequestPath)) void shutdown('stop-request');
+  refreshPersistedScreenTargets();
   void handlePlayerCommand();
 }, 1000);
 

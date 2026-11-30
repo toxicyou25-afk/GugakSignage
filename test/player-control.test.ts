@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { after } from 'node:test';
 import { loadConfig } from '../src/config.js';
 import {
+  playerLaunchUrl,
   playerCommandPath,
   playerStatePath,
   serverInstancePath,
@@ -111,6 +112,40 @@ test('중지 요청은 별도 명령으로 기록한다', () => {
   const command = JSON.parse(fs.readFileSync(playerCommandPath(tempDir), 'utf8'));
   assert.equal(command.action, 'stop');
   assert.equal(command.deviceId, null);
+});
+
+test('Manager와 Player 역할은 사용할 수 없는 로컬 HTTP 실행 URL을 만들지 않고 요청을 거부한다', () => {
+  const cases: Array<{ role: 'manager' | 'player'; mode: 'standalone' | 'lan' | 'central' }> = [
+    { role: 'manager', mode: 'standalone' },
+    { role: 'manager', mode: 'lan' },
+    { role: 'manager', mode: 'central' },
+    { role: 'player', mode: 'lan' },
+  ];
+  for (const roleAndMode of cases) {
+    const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gugak-player-control-role-'));
+    try {
+      const isolated = {
+        ...config,
+        ...roleAndMode,
+        dataDir: isolatedDir,
+        dbPath: path.join(isolatedDir, 'test.sqlite'),
+        uploadDir: path.join(isolatedDir, 'uploads'),
+      };
+      const device = { id: 'device-1', name: '로비 화면', pairing_code: 'GUGAK1' };
+      assert.throws(
+        () => playerLaunchUrl(isolated, device),
+        (error: any) => error?.status === 409 && /재생기/.test(error.message),
+      );
+      assert.throws(
+        () => requestPlayerLaunch(isolated, device),
+        (error: any) => error?.status === 409 && /재생기/.test(error.message),
+      );
+      assert.equal(fs.existsSync(playerCommandPath(isolatedDir)), false);
+      assert.equal(fs.existsSync(serverInstancePath(isolatedDir)), false);
+    } finally {
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  }
 });
 
 test('watchdog이 기록한 player-state를 관리자 상태로 정규화한다', () => {

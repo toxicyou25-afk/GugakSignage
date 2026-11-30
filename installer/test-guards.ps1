@@ -277,6 +277,43 @@ try {
     }
     $results.adminShortcutTargetVerified = $true
 
+    $playerOwnerApp = Join-Path $tempRoot "player-owner-app"
+    $playerOwnerData = Join-Path $tempRoot "player-owner-data"
+    $playerOwnerTools = Join-Path $playerOwnerApp "tools"
+    $playerOwnerOps = Join-Path $playerOwnerApp "ops"
+    $playerOwnerLogs = Join-Path $playerOwnerData "logs"
+    $playerOwnerProfile = Join-Path $playerOwnerData "profile"
+    $playerShortcutDir = Join-Path $tempRoot "player-desktop"
+    New-Item -ItemType Directory -Path $playerOwnerTools, $playerOwnerOps, $playerOwnerLogs, $playerOwnerProfile, $playerShortcutDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $playerOwnerOps "watchdog-launch.vbs") -Value "' fixture" -Encoding ascii
+    Copy-Item -LiteralPath $uninstallScript -Destination (Join-Path $playerOwnerTools "uninstall.ps1") -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "ops\install-common.ps1") -Destination (Join-Path $playerOwnerOps "install-common.ps1") -Force
+    $playerShortcut = Join-Path $playerShortcutDir "열린안내판 재생기.lnk"
+    $ownedPlayer = $shell.CreateShortcut($playerShortcut)
+    $ownedPlayer.TargetPath = Join-Path $env:SystemRoot "System32\wscript.exe"
+    $ownedPlayer.Arguments = '//B //NoLogo "' + (Join-Path $playerOwnerOps "watchdog-launch.vbs") + '"'
+    $ownedPlayer.WorkingDirectory = $playerOwnerApp
+    $ownedPlayer.Save()
+    $foreignPlayerDir = Join-Path $tempRoot "foreign-player-desktop"
+    New-Item -ItemType Directory -Path $foreignPlayerDir -Force | Out-Null
+    $foreignPlayerShortcut = Join-Path $foreignPlayerDir "열린안내판 재생기.lnk"
+    $foreignPlayer = $shell.CreateShortcut($foreignPlayerShortcut)
+    $foreignPlayer.TargetPath = Join-Path $env:SystemRoot "System32\notepad.exe"
+    $foreignPlayer.Save()
+    [IO.File]::WriteAllText((Join-Path $playerOwnerApp "install.json"), (@{
+        product = "GugakSignage"
+        installDir = $playerOwnerApp
+        dataDir = $playerOwnerData
+        logDir = $playerOwnerLogs
+        profileDir = $playerOwnerProfile
+        shortcuts = @($playerShortcut, $foreignPlayerShortcut)
+        adminShortcuts = @()
+    } | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    & (Join-Path $playerOwnerTools "uninstall.ps1") -KeepInstallFiles -Quiet
+    if (Test-Path -LiteralPath $playerShortcut) { throw "Player Host 바로가기를 제거하지 못했습니다." }
+    if (-not (Test-Path -LiteralPath $foreignPlayerShortcut)) { throw "다른 설치의 Player Host 바로가기를 제거했습니다." }
+    $results.playerShortcutOwnedOnlyRemoval = $true
+
     $adminPortApp = Join-Path $tempRoot "admin-port-app"
     New-Item -ItemType Directory -Path $adminPortApp -Force | Out-Null
     $openAdminScript = Join-Path $PSScriptRoot "ops\open-admin.ps1"

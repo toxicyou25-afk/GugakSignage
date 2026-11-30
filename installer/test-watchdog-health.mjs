@@ -8,6 +8,7 @@ import { classifyPlayerState } from './ops/watchdog-health.mjs';
 import {
   buildPlayerWindowTargets,
   createFullscreenPlayerWindows,
+  hasCompletePlayerScreenAssignment,
   playerWindowTargetsAreCurrent,
   readTargetsForPlayerReconciliation,
   selectPlayerHealthTargets,
@@ -15,6 +16,14 @@ import {
 import { playerStatePath, readPlayerState } from './ops/player-state.mjs';
 
 const now = Date.parse('2026-11-24T12:00:00.000Z');
+
+test('partial logical display bindings do not count as complete per-monitor playback', () => {
+  const assigned = [{ displayId: 'display-1', nativeMonitorId: 'MONITOR\\PRIMARY' }];
+  assert.equal(hasCompletePlayerScreenAssignment(2, assigned), false);
+  assert.equal(hasCompletePlayerScreenAssignment(1, assigned), true);
+  assert.equal(hasCompletePlayerScreenAssignment(1, []), false);
+  assert.equal(hasCompletePlayerScreenAssignment(0, []), false);
+});
 
 test('watchdog은 실제 재생과 캐시 재생만 정상으로 판정한다', () => {
   assert.deepEqual(
