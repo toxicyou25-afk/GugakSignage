@@ -53,13 +53,17 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   }
   const rootDir = path.resolve(process.cwd());
   const dataDir = path.resolve(process.env.DATA_DIR || path.join(rootDir, 'data'));
+  // Explicitly configured paths win over a dataDir override so that every process
+  // reading the same environment file resolves the same database and uploads.
+  const environmentDbPath = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : undefined;
+  const environmentUploadDir = process.env.UPLOAD_DIR ? path.resolve(process.env.UPLOAD_DIR) : undefined;
   const config: AppConfig = {
     rootDir,
     port: intFromEnv('PORT', 3000),
     host,
     dataDir,
-    dbPath: path.resolve(process.env.DB_PATH || path.join(dataDir, 'signage.sqlite')),
-    uploadDir: path.resolve(process.env.UPLOAD_DIR || path.join(dataDir, 'uploads')),
+    dbPath: environmentDbPath ?? path.resolve(path.join(dataDir, 'signage.sqlite')),
+    uploadDir: environmentUploadDir ?? path.resolve(path.join(dataDir, 'uploads')),
     adminPassword: process.env.ADMIN_PASSWORD || undefined,
     databaseWasPresentAtStartup: false,
     sessionSecret: process.env.SESSION_SECRET || 'gugak-signage-local-development-secret',
@@ -72,10 +76,10 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     tlsKeyFile,
     ...overrides,
   };
-  if (overrides.dataDir && !overrides.dbPath) {
+  if (overrides.dataDir && !overrides.dbPath && !environmentDbPath) {
     config.dbPath = path.join(config.dataDir, 'signage.sqlite');
   }
-  if (overrides.dataDir && !overrides.uploadDir) {
+  if (overrides.dataDir && !overrides.uploadDir && !environmentUploadDir) {
     config.uploadDir = path.join(config.dataDir, 'uploads');
   }
   if (overrides.databaseWasPresentAtStartup !== undefined) {

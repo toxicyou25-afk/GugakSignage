@@ -130,7 +130,9 @@ export class RuntimeProcessSpawner {
       }
       if (mode === 'standalone' && this.config.managerMode === 'central') throw new Error('Central Manager mode cannot be started as standalone');
       overrides.GUGAK_MODE = mode;
-      overrides.HOST = mode === 'standalone' ? '127.0.0.1' : undefined;
+      // Select the listener address explicitly instead of inheriting the saved binding,
+      // so an old loopback HOST cannot keep a LAN Manager unreachable.
+      overrides.HOST = mode === 'standalone' ? '127.0.0.1' : '0.0.0.0';
       overrides.PORT = String(managerPort);
       if (mode !== 'standalone') {
         overrides.GUGAK_TLS_CERT_FILE = path.resolve(managerTls!.certificateFile!);
