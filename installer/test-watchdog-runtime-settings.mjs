@@ -170,6 +170,10 @@ test('installed watchdog keeps authenticated local settings available while Mana
     profileDir: path.join(dataDir, 'profile'),
     taskName: 'GugakSignage-Watchdog-Test',
     autoStartRegistered: false,
+    // This fixture exercises role transitions, not browser playback. The feature-stub
+    // "browser" is Node itself, so opt the install out of Player browser auto-start;
+    // the preference-derived decision is covered by installer/test-watchdog-role.mjs.
+    playerAutoStart: false,
     playerUrl: `http://127.0.0.1:${playerPort}/player/`,
     adminAutoOpen: { enabled: false },
     watchdog: { healthIntervalMs: 100, browserCheckIntervalMs: 250 },

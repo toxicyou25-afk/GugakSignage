@@ -37,6 +37,9 @@ if ($LifecycleOnly) {
     $remotePlayerSetupFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Resolve-RemotePlayerOnlySetup" }, $true)
     if (-not $remotePlayerSetupFunction) { throw "Installer legacy Player-only LAN setup resolver is missing." }
     . ([scriptblock]::Create($remotePlayerSetupFunction.Extent.Text))
+    $roleDefaultsFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Resolve-RoleRuntimeDefaults" }, $true)
+    if (-not $roleDefaultsFunction) { throw "Installer role-derived runtime default helper is missing." }
+    . ([scriptblock]::Create($roleDefaultsFunction.Extent.Text))
     $restartFunction = $installAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Test-ServiceRestartRequired" }, $true)
     if (-not $restartFunction) { throw "Installer service restart predicate is missing." }
     . ([scriptblock]::Create($restartFunction.Extent.Text))
@@ -118,6 +121,32 @@ if ($LifecycleOnly) {
         $remoteOnlyPreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $lifecycleRoot "remote-only\control\runtime-preferences.json") -PreviousConfig $null -EffectiveAutoStartEnabled $true -DefaultManagerEnabled $false -DefaultPlayerEnabled $true -DefaultLanEnabled $true
         if ($remoteOnlyPreferences.managerEnabled -or -not $remoteOnlyPreferences.playerEnabled -or -not $remoteOnlyPreferences.lanEnabled) {
             throw "Explicit remote-only setup must remain separate from ordinary Manager+Player defaults."
+        }
+        $playerRoleDefaults = Resolve-RoleRuntimeDefaults -Role 'player' -RemotePlayerOnlySetup $false
+        $managerRoleDefaults = Resolve-RoleRuntimeDefaults -Role 'manager' -RemotePlayerOnlySetup $false
+        $integratedRoleDefaults = Resolve-RoleRuntimeDefaults -Role 'all' -RemotePlayerOnlySetup $false
+        $remoteRoleDefaults = Resolve-RoleRuntimeDefaults -Role 'all' -RemotePlayerOnlySetup $true
+        if ($playerRoleDefaults.managerEnabled -or -not $playerRoleDefaults.playerEnabled) {
+            throw "A fresh Player-only install must start with Manager disabled and Player enabled."
+        }
+        if (-not $managerRoleDefaults.managerEnabled -or $managerRoleDefaults.playerEnabled) {
+            throw "A fresh Manager-only install must start with Manager enabled and no local Player."
+        }
+        if (-not $integratedRoleDefaults.managerEnabled -or -not $integratedRoleDefaults.playerEnabled) {
+            throw "A fresh integrated install must enable both Manager and Player."
+        }
+        if ($remoteRoleDefaults.managerEnabled -or -not $remoteRoleDefaults.playerEnabled) {
+            throw "A fresh remote Player-only wizard install must not enable a local Manager."
+        }
+        $playerOnlyPreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $lifecycleRoot "player-only\control\runtime-preferences.json") -PreviousConfig $null -EffectiveAutoStartEnabled $true -DefaultManagerEnabled $playerRoleDefaults.managerEnabled -DefaultPlayerEnabled $playerRoleDefaults.playerEnabled -DefaultLanEnabled $true
+        if ($playerOnlyPreferences.managerEnabled -or -not $playerOnlyPreferences.playerEnabled -or -not $playerOnlyPreferences.lanEnabled) {
+            throw "Fresh Player-only LAN preferences must keep Manager disabled, Player enabled, and LAN selected."
+        }
+        if ((Get-InstallManifestMode -WizardMode 'lan' -RuntimePreferences $playerOnlyPreferences -LocalManagerTlsConfigured $false) -ne 'lan') {
+            throw "A fresh Player-only LAN install must persist a LAN manifest without a local Manager TLS identity."
+        }
+        if ([IO.File]::ReadAllText($installScript) -notmatch '\$RuntimePreferences\.playerEnabled -and -not \$RuntimePreferences\.managerEnabled') {
+            throw "install.json playerAutoStart must follow the saved preferences so Player-only installs open the signage browser."
         }
         $explicitModePath = Join-Path $lifecycleRoot "explicit-mode\control\runtime-preferences.json"
         $explicitModeBefore = Get-OrCreateRuntimePreferences -PreferencesPath $explicitModePath -PreviousConfig $null -EffectiveAutoStartEnabled $true -DefaultManagerEnabled $true -DefaultPlayerEnabled $true -DefaultLanEnabled $false

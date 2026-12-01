@@ -253,6 +253,21 @@ function Get-InstallManifestMode {
     return 'lan'
 }
 
+function Resolve-RoleRuntimeDefaults {
+    param(
+        [Parameter(Mandatory = $true)][string]$Role,
+        [Parameter(Mandatory = $true)][bool]$RemotePlayerOnlySetup
+    )
+    # A fresh install must derive its initial Manager/Player roles from the explicitly
+    # selected setup role instead of assuming an integrated Manager+Player install.
+    switch ($Role) {
+        'player' { return [pscustomobject][ordered]@{ managerEnabled = $false; playerEnabled = $true } }
+        'manager' { return [pscustomobject][ordered]@{ managerEnabled = $true; playerEnabled = $false } }
+        'all' { return [pscustomobject][ordered]@{ managerEnabled = (-not $RemotePlayerOnlySetup); playerEnabled = $true } }
+    }
+    throw "Cannot derive runtime defaults: unsupported setup role '$Role'."
+}
+
 function Resolve-RemotePlayerOnlySetup {
     param(
         [Parameter(Mandatory = $true)][bool]$LanSelected,
@@ -311,7 +326,11 @@ function Write-InstallConfig {
         managerUrl          = $ManagerUrl
         managerCaFile       = $ManagerCaFile
         managerBaseUrl      = $ManagerBaseUrl
-        playerAutoStart     = ($WatchdogRole -eq "player-host")
+        # The legacy Player Host role always owns playback startup; a runtime-settings
+        # install that keeps Player enabled without a local Manager must also open it,
+        # because no Manager remains to send /api/player/launch.
+        playerAutoStart     = [bool](($WatchdogRole -eq "player-host") -or
+            ($RuntimePreferences.playerEnabled -and -not $RuntimePreferences.managerEnabled))
         adminUrl            = if (-not $RuntimePreferences.managerEnabled -or $Role -eq "player") { $null } elseif ($manifestMode -eq "lan" -and $ManagerBaseUrl) { $ManagerBaseUrl.TrimEnd('/') + "/admin/" } else { "http://127.0.0.1:$Port/admin/" }
         playerUrl           = "http://127.0.0.1:43127/player/"
         browserPath         = $BrowserPath
@@ -796,15 +815,16 @@ if ($dataDirChanged -and -not $AllowDataDirChange) {
 }
 
 Assert-DataDirOutsideInstall -InstallDir $InstallDir -DataDir $DataDir
+$roleRuntimeDefaults = Resolve-RoleRuntimeDefaults -Role $Role -RemotePlayerOnlySetup $remotePlayerOnlySetup
 $preinstallRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $DataDir 'control\runtime-preferences.json') `
     -PreviousConfig $previousConfig -EffectiveAutoStartEnabled $false `
-    -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
+    -DefaultManagerEnabled $roleRuntimeDefaults.managerEnabled -DefaultPlayerEnabled $roleRuntimeDefaults.playerEnabled `
     -DefaultLanEnabled ($networkModeSelected -eq 'lan') -ReadOnly
 $effectiveRuntimeMode = if ($modeExplicit) { $networkModeSelected } elseif ($preinstallRuntimePreferences.lanEnabled) { 'lan' } else { 'standalone' }
 
 $preferencesPath = Join-Path $DataDir 'control\runtime-preferences.json'
 $preInstallRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath $preferencesPath -PreviousConfig $previousConfig `
-    -EffectiveAutoStartEnabled $false -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
+    -EffectiveAutoStartEnabled $false -DefaultManagerEnabled $roleRuntimeDefaults.managerEnabled -DefaultPlayerEnabled $roleRuntimeDefaults.playerEnabled `
     -DefaultLanEnabled (($networkModeSelected -eq 'lan') -and -not $remotePlayerOnlySetup) -ReadOnly
 $Mode = if ($modeExplicit) { $networkModeSelected } elseif ($preInstallRuntimePreferences.lanEnabled) { 'lan' } else { 'standalone' }
 $managerLanSettingsEnabled = [bool]($preInstallRuntimePreferences.managerEnabled -and
@@ -1253,7 +1273,7 @@ try {
     $preferencesPath = Join-Path $DataDir 'control\runtime-preferences.json'
     $runtimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath $preferencesPath -PreviousConfig $previousConfig `
         -EffectiveAutoStartEnabled $effectiveTaskEnabled `
-        -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true `
+        -DefaultManagerEnabled $roleRuntimeDefaults.managerEnabled -DefaultPlayerEnabled $roleRuntimeDefaults.playerEnabled `
         -DefaultLanEnabled ($networkModeSelected -eq 'lan') -NetworkModeWasExplicit:$modeExplicit `
         -RequestedLanEnabled ($networkModeSelected -eq 'lan')
 

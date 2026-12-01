@@ -17,7 +17,7 @@ import {
 import { classifyPlayerState } from './watchdog-health.mjs';
 import { openAdminOnStartup } from './admin-startup.mjs';
 import { verifyAdoptedPlayerStillOwned, verifyPlayerProcessIdentity } from './player-adoption.mjs';
-import { createServerChildEnvironment, managerHealthCaCertificates, resolveWatchdogHealthTarget, resolveWatchdogRole, verifyRuntimeManagerProcessIdentity } from './watchdog-role.mjs';
+import { createServerChildEnvironment, managerHealthCaCertificates, resolveWatchdogHealthTarget, resolveWatchdogRole, shouldAutoStartPlayerBrowser, verifyRuntimeManagerProcessIdentity } from './watchdog-role.mjs';
 import {
   clearPlayerCommand,
   desiredAfterBrowserExit,
@@ -1409,6 +1409,25 @@ async function stopManagedPlayer() {
   writeState();
 }
 
+function autoStartPlayerBrowserForPreferences(preferences, reason) {
+  if (!shouldAutoStartPlayerBrowser(config.playerAutoStart, preferences)) return false;
+  if (shuttingDown || browser || browserActionBusy || playerDesired === 'running') return false;
+  playerStartupState.attempted = true;
+  playerDesired = 'running';
+  playerDeviceId = null;
+  playerUrl = configuredPlayerUrl;
+  playerScreenTargets = [];
+  playerWindowSetupPending = false;
+  playerWindowConfiguredTargets = null;
+  lastScreenWindowCheckAt = 0;
+  playerLastError = null;
+  writeLog('INFO', 'Player-only runtime auto-starts its local Player page', { playerUrl, reason });
+  writeState();
+  writePlayerState();
+  void startBrowser(reason);
+  return true;
+}
+
 async function runRuntimeAutostartAction(action) {
   if (process.platform !== 'win32') throw new Error('Windows automatic startup is unavailable on this platform');
   const script = path.join(installDir, 'ops', 'runtime-autostart.ps1');
@@ -1529,6 +1548,7 @@ async function initializeRuntimeSettings() {
         }) });
         runtimePreferences = to;
         writeState();
+        autoStartPlayerBrowserForPreferences(to, 'runtime-settings-auto-start');
       },
       reconcile: () => reconcileRuntimeToSaved(),
     },
@@ -1851,20 +1871,7 @@ async function shutdown(reason) {
 if (runtimeSettingsEnabled) {
   await initializeRuntimeSettings();
   await adoptPersistedPlayerOnStartup();
-  if (runtimePreferences?.playerEnabled && playerAutoStart && playerDesired !== 'running') {
-    playerStartupState.attempted = true;
-    playerDesired = 'running';
-    playerDeviceId = null;
-    playerUrl = configuredPlayerUrl;
-    playerScreenTargets = [];
-    playerWindowSetupPending = false;
-    playerWindowConfiguredTargets = null;
-    lastScreenWindowCheckAt = 0;
-    playerLastError = null;
-    writeState();
-    writePlayerState();
-    void startBrowser('player-host-auto-start');
-  }
+  autoStartPlayerBrowserForPreferences(runtimePreferences, 'player-only-auto-start');
 } else {
   void startServer('startup');
   await adoptPersistedPlayerOnStartup();

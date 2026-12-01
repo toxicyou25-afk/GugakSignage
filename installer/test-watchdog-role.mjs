@@ -264,6 +264,22 @@ test('health target uses TLS only for LAN Manager, even after role changes', (t)
   }), { url: 'http://127.0.0.1:43127/api/health' });
 });
 
+test('Player browser auto-start follows the effective preferences, not the install role', () => {
+  const preferences = (managerEnabled, playerEnabled) => ({ managerEnabled, playerEnabled });
+  // Fresh remote Player-only wizard installs write role 'integrated' with the local
+  // Manager disabled, so the legacy role check alone would never open the signage page.
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, preferences(false, true)), true);
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(undefined, preferences(false, true)), true);
+  // A local Manager owns playback startup through /api/player/launch.
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, preferences(true, true)), false);
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, preferences(true, false)), false);
+  // An explicit install-level opt-out still wins.
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(false, preferences(false, true)), false);
+  // Preferences must be loaded before the decision is made.
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, null), false);
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, { managerEnabled: false }), false);
+});
+
 test('role-specific overrides cannot redirect the watchdog to another executable or endpoint', () => {
   assert.throws(() => resolveWatchdogRole({
     role: 'player-host', serverEntry: 'server.js', playerUrl: 'http://127.0.0.1:43127/player/',

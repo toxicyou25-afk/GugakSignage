@@ -94,9 +94,23 @@ export function resolveWatchdogRole(config) {
   return {
     ...defaults,
     playerUrl,
+    // Install-level gate for the legacy role-based playback startup. Runtime-settings
+    // installs derive the effective decision from the saved preferences instead.
     playerAutoStart: role === 'player-host' && config.playerAutoStart !== false,
     ...(managerConnection || {}),
   };
+}
+
+/**
+ * A runtime that keeps Player enabled without a local Manager has no one to send
+ * /api/player/launch, so the watchdog opens the signage browser itself. The install
+ * level opt-out still wins, and a local Manager owns browser startup when enabled.
+ */
+export function shouldAutoStartPlayerBrowser(installPlayerAutoStart, preferences) {
+  if (installPlayerAutoStart === false) return false;
+  if (!preferences || typeof preferences.playerEnabled !== 'boolean' ||
+      typeof preferences.managerEnabled !== 'boolean') return false;
+  return preferences.playerEnabled && !preferences.managerEnabled;
 }
 
 export function createServerChildEnvironment(environment, config, roleConfig) {
