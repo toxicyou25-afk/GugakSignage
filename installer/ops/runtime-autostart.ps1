@@ -19,6 +19,63 @@ function Test-RuntimeAutostartTask {
     return [string]::Equals(([string]$actions[0].Arguments).Trim(), $expectedArguments, [StringComparison]::OrdinalIgnoreCase)
 }
 
+function Get-RuntimePreferencesPath {
+    param([Parameter(Mandatory = $true)][string]$TargetInstallDir)
+
+    $configPath = Join-Path $TargetInstallDir "install.json"
+    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return $null }
+    $config = Read-JsonFile -Path $configPath
+    $dataDir = [string]$config.dataDir
+    if ([string]::IsNullOrWhiteSpace($dataDir)) { return $null }
+    return Join-Path $dataDir "control\runtime-preferences.json"
+}
+
+# The watchdog replays runtime-preferences.json on every start, so a manual
+# set-autostart.ps1 change is reversed unless the saved preference is updated
+# through the same file the settings service writes.
+function Set-RuntimeAutoStartPreference {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetInstallDir,
+        [Parameter(Mandatory = $true)][bool]$Enabled
+    )
+
+    $preferencesPath = Get-RuntimePreferencesPath -TargetInstallDir $TargetInstallDir
+    if (-not $preferencesPath -or -not (Test-Path -LiteralPath $preferencesPath -PathType Leaf)) { return $null }
+    try {
+        $text = [IO.File]::ReadAllText($preferencesPath, [Text.UTF8Encoding]::new($false, $true)).TrimStart([char]0xFEFF)
+        $value = ConvertFrom-Json -InputObject $text -ErrorAction Stop
+    } catch {
+        throw "Invalid runtime-preferences.json: $($_.Exception.Message)"
+    }
+    $expected = @('version', 'managerEnabled', 'playerEnabled', 'lanEnabled', 'autoStartEnabled')
+    $actual = @($value.PSObject.Properties.Name)
+    if ($null -eq $value -or $value -is [Array] -or $actual.Count -ne $expected.Count -or
+        @($expected | Where-Object { $_ -notin $actual }).Count -gt 0 -or
+        $value.version -ne 1 -or $value.managerEnabled -isnot [bool] -or
+        $value.playerEnabled -isnot [bool] -or $value.lanEnabled -isnot [bool] -or
+        $value.autoStartEnabled -isnot [bool]) {
+        throw 'Invalid runtime-preferences.json: expected version 1 and four boolean settings.'
+    }
+    if ($value.autoStartEnabled -eq $Enabled) { return $value }
+    $preferences = [pscustomobject][ordered]@{
+        version = 1
+        managerEnabled = [bool]$value.managerEnabled
+        playerEnabled = [bool]$value.playerEnabled
+        lanEnabled = [bool]$value.lanEnabled
+        autoStartEnabled = $Enabled
+    }
+    $temporary = $preferencesPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    $backup = $preferencesPath + '.' + [guid]::NewGuid().ToString('N') + '.bak'
+    try {
+        [IO.File]::WriteAllText($temporary, ($preferences | ConvertTo-Json -Compress) + "`n", [Text.UTF8Encoding]::new($false))
+        [IO.File]::Replace($temporary, $preferencesPath, $backup)
+    } finally {
+        Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+    }
+    return $preferences
+}
+
 function Invoke-RuntimeAutostart {
     param(
         [Parameter(Mandatory = $true)][ValidateSet("status", "enable", "disable")][string]$RequestedAction,

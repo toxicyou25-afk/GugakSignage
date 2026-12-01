@@ -6,7 +6,10 @@ $scriptPath = Join-Path $PSScriptRoot "ops\runtime-autostart.ps1"
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ("gugak-autostart-test-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 try {
-    Set-Content -LiteralPath (Join-Path $fixture "install.json") -Value '{"taskName":"GugakSignage-Watchdog"}' -Encoding utf8
+    $dataDir = Join-Path $fixture "data"
+    New-Item -ItemType Directory -Path (Join-Path $dataDir "control") -Force | Out-Null
+    $fixtureConfig = [pscustomobject]@{ taskName = "GugakSignage-Watchdog"; dataDir = $dataDir }
+    Set-Content -LiteralPath (Join-Path $fixture "install.json") -Value ($fixtureConfig | ConvertTo-Json -Compress) -Encoding utf8
     $script:mockState = "Ready"
     $script:mockOwned = $true
     $script:mockNoApply = $false
@@ -50,6 +53,36 @@ try {
     $script:mockArguments += ' -malicious-extra-argument'
     try { Invoke-RuntimeAutostart -RequestedAction disable -TargetInstallDir $fixture | Out-Null; throw 'Expected unexpected task argument rejection.' }
     catch { if ($_.Exception.Message -notmatch 'not owned') { throw } }
+    $preferencesPath = Join-Path $dataDir "control\runtime-preferences.json"
+    $savedPreferences = '{"version":1,"managerEnabled":false,"playerEnabled":true,"lanEnabled":true,"autoStartEnabled":false}'
+    [IO.File]::WriteAllText($preferencesPath, $savedPreferences, [Text.UTF8Encoding]::new($false))
+    $synced = Set-RuntimeAutoStartPreference -TargetInstallDir $fixture -Enabled $true
+    $syncedValue = [IO.File]::ReadAllText($preferencesPath, [Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json
+    if ($synced.autoStartEnabled -ne $true -or $syncedValue.autoStartEnabled -ne $true -or
+        $syncedValue.version -ne 1 -or $syncedValue.managerEnabled -ne $false -or
+        -not $syncedValue.playerEnabled -or -not $syncedValue.lanEnabled) {
+        throw "Enabling autostart did not persist only autoStartEnabled in runtime-preferences.json."
+    }
+    $syncedBytes = [IO.File]::ReadAllBytes($preferencesPath)
+    $null = Set-RuntimeAutoStartPreference -TargetInstallDir $fixture -Enabled $true
+    if (-not [Linq.Enumerable]::SequenceEqual([byte[]]$syncedBytes, [byte[]][IO.File]::ReadAllBytes($preferencesPath))) {
+        throw "An already-matching autostart preference rewrote runtime-preferences.json."
+    }
+    $null = Set-RuntimeAutoStartPreference -TargetInstallDir $fixture -Enabled $false
+    if ((([IO.File]::ReadAllText($preferencesPath, [Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json).autoStartEnabled) -ne $false) {
+        throw "Disabling autostart did not persist autoStartEnabled=false."
+    }
+    $invalidText = '{"version":1,"managerEnabled":"yes","playerEnabled":true,"lanEnabled":true,"autoStartEnabled":true}'
+    [IO.File]::WriteAllText($preferencesPath, $invalidText, [Text.UTF8Encoding]::new($false))
+    $invalidRejected = $false
+    try { $null = Set-RuntimeAutoStartPreference -TargetInstallDir $fixture -Enabled $false } catch { $invalidRejected = $_.Exception.Message -match "runtime-preferences" }
+    if (-not $invalidRejected -or [IO.File]::ReadAllText($preferencesPath, [Text.UTF8Encoding]::new($false, $true)) -cne $invalidText) {
+        throw "An invalid runtime-preferences.json was silently overwritten by the autostart tool."
+    }
+    Remove-Item -LiteralPath $preferencesPath -Force
+    if ($null -ne (Set-RuntimeAutoStartPreference -TargetInstallDir $fixture -Enabled $true) -or (Test-Path -LiteralPath $preferencesPath)) {
+        throw "Autostart preference sync created a missing runtime-preferences.json."
+    }
     Write-Host "runtime-autostart mocked scheduler tests passed"
 } finally {
     Remove-Item -LiteralPath $fixture -Recurse -Force
