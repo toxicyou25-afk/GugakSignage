@@ -79,6 +79,13 @@ try {
     if (-not $invalidRejected -or [IO.File]::ReadAllText($preferencesPath, [Text.UTF8Encoding]::new($false, $true)) -cne $invalidText) {
         throw "An invalid runtime-preferences.json was silently overwritten by the autostart tool."
     }
+    $extraKeyText = '{"version":1,"managerEnabled":false,"playerEnabled":true,"lanEnabled":true,"autoStartEnabled":true,"remoteManager":"https://manager.example"}'
+    [IO.File]::WriteAllText($preferencesPath, $extraKeyText, [Text.UTF8Encoding]::new($false))
+    $extraKeyRejected = $false
+    try { $null = Set-RuntimeAutoStartPreference -TargetInstallDir $fixture -Enabled $false } catch { $extraKeyRejected = $_.Exception.Message -match "runtime-preferences" }
+    if (-not $extraKeyRejected -or [IO.File]::ReadAllText($preferencesPath, [Text.UTF8Encoding]::new($false, $true)) -cne $extraKeyText) {
+        throw "An unexpected extra preference key was silently dropped by the autostart tool."
+    }
     Remove-Item -LiteralPath $preferencesPath -Force
     if ($null -ne (Set-RuntimeAutoStartPreference -TargetInstallDir $fixture -Enabled $true) -or (Test-Path -LiteralPath $preferencesPath)) {
         throw "Autostart preference sync created a missing runtime-preferences.json."

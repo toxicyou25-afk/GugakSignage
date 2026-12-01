@@ -50,6 +50,7 @@ function Set-RuntimeAutoStartPreference {
     $expected = @('version', 'managerEnabled', 'playerEnabled', 'lanEnabled', 'autoStartEnabled')
     $actual = @($value.PSObject.Properties.Name)
     if ($null -eq $value -or $value -is [Array] -or $actual.Count -ne $expected.Count -or
+        @($actual | Where-Object { $_ -notin $expected }).Count -gt 0 -or
         @($expected | Where-Object { $_ -notin $actual }).Count -gt 0 -or
         $value.version -ne 1 -or $value.managerEnabled -isnot [bool] -or
         $value.playerEnabled -isnot [bool] -or $value.lanEnabled -isnot [bool] -or
