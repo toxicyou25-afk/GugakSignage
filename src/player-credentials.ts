@@ -42,6 +42,14 @@ const UNPROTECT_SCRIPT = [
 // every helper so failures surface quickly and the registration can recover.
 const DEFAULT_DPAPI_TIMEOUT_MS = 10_000;
 
+// Exclusive `wx` creation is not atomic with writing the payload: a winning
+// process can publish the identity file before its ciphertext is flushed, so a
+// racing loser observes EEXIST (or an empty/partial file) instead of a readable
+// identity. Retry reads for a short bounded window before failing closed.
+const DEFAULT_IDENTITY_RACE_DEADLINE_MS = 1_000;
+const DEFAULT_IDENTITY_RACE_BACKOFF_MS = 5;
+const DEFAULT_IDENTITY_RACE_MAX_BACKOFF_MS = 50;
+
 function runDpapi(script: string, input: string, timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
@@ -170,9 +178,28 @@ export function createPlayerCredentialStore(options: { filePath: string; platfor
   };
 }
 
-export function createPlayerIdentityStore(options: { filePath: string; platform?: NodeJS.Platform; dpapiTimeoutMs?: number }): PlayerIdentityStore {
+export interface PlayerIdentityStoreOptions {
+  filePath: string;
+  platform?: NodeJS.Platform;
+  dpapiTimeoutMs?: number;
+  /**
+   * Test-only seams used to replay the exclusive-create race deterministically.
+   * Production callers must not set this; the defaults below are used otherwise.
+   */
+  internal?: {
+    now?: () => number;
+    sleep?: (ms: number) => Promise<void>;
+    writeFileExclusive?: (filePath: string, data: string) => Promise<void>;
+  };
+}
+
+export function createPlayerIdentityStore(options: PlayerIdentityStoreOptions): PlayerIdentityStore {
   const platform = options.platform ?? process.platform;
   const dpapiTimeoutMs = resolveDpapiTimeout(options.dpapiTimeoutMs);
+  const now = options.internal?.now ?? (() => Date.now());
+  const sleep = options.internal?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const writeFileExclusive = options.internal?.writeFileExclusive ??
+    ((filePath: string, data: string) => writeFile(filePath, data, { encoding: 'utf8', flag: 'wx', mode: 0o600 }));
   const ensureWindows = () => {
     if (platform !== 'win32') throw new Error('Player identity storage requires Windows DPAPI');
   };
@@ -191,13 +218,35 @@ export function createPlayerIdentityStore(options: { filePath: string; platform?
     return plaintext;
   }
 
+  // Transient read failures are expected while a winning writer is still
+  // flushing its ciphertext: the file may be empty, truncated, or not yet
+  // decryptable. Anything else, or any failure past the deadline, is fatal.
+  const isRaceRecoverable = (error: unknown): boolean =>
+    error instanceof Error && /corrupt|could not be decrypted/i.test(error.message);
+
+  async function readExistingWithinRaceWindow(): Promise<string | null> {
+    const deadline = now() + DEFAULT_IDENTITY_RACE_DEADLINE_MS;
+    let attempt = 0;
+    for (;;) {
+      try {
+        return await readExisting();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        if (!isRaceRecoverable(error)) throw error;
+        const remaining = deadline - now();
+        if (remaining <= 0) throw error;
+        const backoff = Math.min(DEFAULT_IDENTITY_RACE_BACKOFF_MS * 2 ** attempt, DEFAULT_IDENTITY_RACE_MAX_BACKOFF_MS);
+        attempt += 1;
+        await sleep(Math.min(backoff, remaining));
+      }
+    }
+  }
+
   return {
     async getOrCreateHardwareId() {
       ensureWindows();
-      try { return await readExisting(); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
+      const existing = await readExistingWithinRaceWindow();
+      if (existing !== null) return existing;
       const hardwareId = randomUUID();
       const ciphertext = await runDpapi(PROTECT_SCRIPT, Buffer.from(hardwareId, 'utf8').toString('base64'), dpapiTimeoutMs);
       if (!ciphertext || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(ciphertext)) {
@@ -206,12 +255,16 @@ export function createPlayerIdentityStore(options: { filePath: string; platform?
       const directory = path.dirname(options.filePath);
       await mkdir(directory, { recursive: true });
       try {
-        await writeFile(options.filePath, ciphertext, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+        await writeFileExclusive(options.filePath, ciphertext);
         return hardwareId;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        return readExisting();
       }
+      // Another process won the exclusive create. Wait for its ciphertext to
+      // become readable rather than treating a not-yet-flushed file as corrupt.
+      const persisted = await readExistingWithinRaceWindow();
+      if (persisted !== null) return persisted;
+      throw new Error('Player identity file is corrupt');
     },
   };
 }

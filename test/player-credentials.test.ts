@@ -176,3 +176,85 @@ test('rejects invalid DPAPI helper timeout configuration', async () => {
   assert.doesNotThrow(() => createPlayerCredentialStore({ filePath: 'unused', dpapiTimeoutMs: 500 }));
   assert.doesNotThrow(() => createPlayerIdentityStore({ filePath: 'unused', dpapiTimeoutMs: 500 }));
 });
+
+test('concurrent callers recover the same persisted identity while a racing writer has not flushed the file', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-race-'));
+  const seedPath = path.join(directory, 'seed.dpapi');
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    const expectedId = await createPlayerIdentityStore({ filePath: seedPath }).getOrCreateHardwareId();
+    const winnerCiphertext = await readFile(seedPath, 'utf8');
+
+    // The winner published the file through the exclusive create but has not
+    // flushed its ciphertext yet, so concurrent readers see an empty file.
+    await writeFile(filePath, '', 'utf8');
+
+    let release: Promise<void> | null = null;
+    const internal = {
+      // The bounded retry sleeps before re-reading; let the winner finish there
+      // so the test never depends on wall-clock timing.
+      sleep: async () => {
+        release ??= writeFile(filePath, winnerCiphertext, 'utf8');
+        await release;
+      },
+    };
+    const first = createPlayerIdentityStore({ filePath, internal });
+    const second = createPlayerIdentityStore({ filePath, internal });
+
+    const [firstId, secondId] = await Promise.all([first.getOrCreateHardwareId(), second.getOrCreateHardwareId()]);
+    assert.equal(firstId, expectedId);
+    assert.equal(secondId, expectedId);
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), expectedId);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a caller that loses the exclusive-create race adopts the winner identity', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-eexist-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    let claimed = false;
+    const internal = {
+      // Reproduce the race: the first writer publishes an empty file before its
+      // ciphertext is flushed, so the other caller gets EEXIST mid-write.
+      writeFileExclusive: async (target: string, data: string) => {
+        if (claimed) {
+          const error = new Error('EEXIST') as NodeJS.ErrnoException;
+          error.code = 'EEXIST';
+          throw error;
+        }
+        claimed = true;
+        await writeFile(target, '', 'utf8');
+        await writeFile(target, data, 'utf8');
+      },
+    };
+    const first = createPlayerIdentityStore({ filePath, internal });
+    const second = createPlayerIdentityStore({ filePath, internal });
+    const [firstId, secondId] = await Promise.all([first.getOrCreateHardwareId(), second.getOrCreateHardwareId()]);
+    assert.equal(firstId, secondId);
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), firstId);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('fails closed when a persisted identity stays unreadable past the retry window', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-corrupt-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    await writeFile(filePath, 'not-a-valid-dpapi-blob', 'utf8');
+    // Advance a fake clock through the bounded retry window: the corrupt file
+    // must be rejected, never silently replaced with a fresh identity.
+    let clock = 0;
+    const store = createPlayerIdentityStore({
+      filePath,
+      platform: 'win32',
+      internal: { now: () => clock, sleep: async (ms) => { clock += ms; } },
+    });
+    await assert.rejects(store.getOrCreateHardwareId(), /corrupt/i);
+    assert.equal(await readFile(filePath, 'utf8'), 'not-a-valid-dpapi-blob');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
