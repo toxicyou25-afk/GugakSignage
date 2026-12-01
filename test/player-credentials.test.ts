@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { copyFile, link, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createPlayerCredentialStore, createPlayerIdentityStore } from '../src/player-credentials.js';
+
+// Reads the persisted identity exactly the way a fresh process would: only the
+// on-disk ciphertext is used, never a value held in memory by a racing caller.
+async function readPublishedIdentity(filePath: string): Promise<string> {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-inspect-'));
+  try {
+    const copyPath = path.join(directory, 'copy.dpapi');
+    await copyFile(filePath, copyPath);
+    return await createPlayerIdentityStore({ filePath: copyPath }).getOrCreateHardwareId();
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
 
 test('stores player tokens encrypted at rest and reads them across store instances', { skip: process.platform !== 'win32' }, async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'player-credentials-'));
@@ -177,81 +192,220 @@ test('rejects invalid DPAPI helper timeout configuration', async () => {
   assert.doesNotThrow(() => createPlayerIdentityStore({ filePath: 'unused', dpapiTimeoutMs: 500 }));
 });
 
-test('concurrent callers recover the same persisted identity while a racing writer has not flushed the file', { skip: process.platform !== 'win32' }, async () => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-race-'));
-  const seedPath = path.join(directory, 'seed.dpapi');
+test('concurrent first creation from an empty directory converges on a single published identity', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-converge-'));
   const filePath = path.join(directory, 'player-identity.dpapi');
   try {
-    const expectedId = await createPlayerIdentityStore({ filePath: seedPath }).getOrCreateHardwareId();
-    const winnerCiphertext = await readFile(seedPath, 'utf8');
-
-    // The winner published the file through the exclusive create but has not
-    // flushed its ciphertext yet, so concurrent readers see an empty file.
-    await writeFile(filePath, '', 'utf8');
-
-    let release: Promise<void> | null = null;
-    const internal = {
-      // The bounded retry sleeps before re-reading; let the winner finish there
-      // so the test never depends on wall-clock timing.
-      sleep: async () => {
-        release ??= writeFile(filePath, winnerCiphertext, 'utf8');
-        await release;
-      },
-    };
-    const first = createPlayerIdentityStore({ filePath, internal });
-    const second = createPlayerIdentityStore({ filePath, internal });
-
-    const [firstId, secondId] = await Promise.all([first.getOrCreateHardwareId(), second.getOrCreateHardwareId()]);
-    assert.equal(firstId, expectedId);
-    assert.equal(secondId, expectedId);
-    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), expectedId);
+    const hardwareIds = await Promise.all(
+      Array.from({ length: 6 }, () => createPlayerIdentityStore({ filePath }).getOrCreateHardwareId()),
+    );
+    assert.equal(new Set(hardwareIds).size, 1, `callers returned divergent identities: ${hardwareIds.join(', ')}`);
+    const [persistedId] = hardwareIds;
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), persistedId);
+    // Only the published identity remains: no temp files leak and nothing is
+    // published under a partial name.
+    assert.deepEqual(await readdir(directory), ['player-identity.dpapi']);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test('a caller that loses the exclusive-create race adopts the winner identity', { skip: process.platform !== 'win32' }, async () => {
+test('a delayed publisher never exposes an empty identity and the other caller adopts it', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-delayed-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    let reachedPublication!: () => void;
+    const publisherAtLink = new Promise<void>((resolve) => { reachedPublication = resolve; });
+    let releasePublisher!: () => void;
+    const publisherReleased = new Promise<void>((resolve) => { releasePublisher = resolve; });
+    const delayed = createPlayerIdentityStore({
+      filePath,
+      internal: {
+        linkFile: async (temporaryPath, publishedPath) => {
+          // The ciphertext is fully written and flushed at this point; only the
+          // publication step is stalled, exactly like a slow first creator.
+          reachedPublication();
+          await publisherReleased;
+          await link(temporaryPath, publishedPath);
+        },
+      },
+    });
+    const delayedResult = delayed.getOrCreateHardwareId();
+    await publisherAtLink;
+
+    // The defining property of the fix: while the winner is mid-publication the
+    // published path is absent, never empty or truncated, so no reader can call
+    // an in-progress identity corrupt.
+    await assert.rejects(stat(filePath), { code: 'ENOENT' });
+
+    const winnerId = await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId();
+    releasePublisher();
+    const delayedId = await delayedResult;
+
+    assert.equal(delayedId, winnerId);
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), winnerId);
+    assert.deepEqual(await readdir(directory), ['player-identity.dpapi']);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a caller that loses the hard-link publication race adopts the winner identity', { skip: process.platform !== 'win32' }, async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-eexist-'));
   const filePath = path.join(directory, 'player-identity.dpapi');
   try {
-    let claimed = false;
-    const internal = {
-      // Reproduce the race: the first writer publishes an empty file before its
-      // ciphertext is flushed, so the other caller gets EEXIST mid-write.
-      writeFileExclusive: async (target: string, data: string) => {
-        if (claimed) {
-          const error = new Error('EEXIST') as NodeJS.ErrnoException;
-          error.code = 'EEXIST';
-          throw error;
-        }
-        claimed = true;
-        await writeFile(target, '', 'utf8');
-        await writeFile(target, data, 'utf8');
+    let published!: () => void;
+    const winnerPublished = new Promise<void>((resolve) => { published = resolve; });
+    const winner = createPlayerIdentityStore({
+      filePath,
+      internal: {
+        linkFile: async (temporaryPath, publishedPath) => {
+          await link(temporaryPath, publishedPath);
+          published();
+        },
       },
-    };
-    const first = createPlayerIdentityStore({ filePath, internal });
-    const second = createPlayerIdentityStore({ filePath, internal });
-    const [firstId, secondId] = await Promise.all([first.getOrCreateHardwareId(), second.getOrCreateHardwareId()]);
-    assert.equal(firstId, secondId);
-    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), firstId);
+    });
+    const loser = createPlayerIdentityStore({
+      filePath,
+      internal: {
+        linkFile: async (temporaryPath, publishedPath) => {
+          // Wait for the winner to publish, then take the real EEXIST path.
+          await winnerPublished;
+          await link(temporaryPath, publishedPath);
+        },
+      },
+    });
+    const [winnerId, loserId] = await Promise.all([winner.getOrCreateHardwareId(), loser.getOrCreateHardwareId()]);
+    assert.equal(loserId, winnerId);
+    assert.equal(await readPublishedIdentity(filePath), winnerId);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test('fails closed when a persisted identity stays unreadable past the retry window', async () => {
+test('fails closed with an actionable error when the identity cannot be published atomically', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-nohardlink-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    const unavailable = new Error('EPERM: hard links are not supported here') as NodeJS.ErrnoException;
+    unavailable.code = 'EPERM';
+    const store = createPlayerIdentityStore({ filePath, internal: { linkFile: async () => { throw unavailable; } } });
+    await assert.rejects(store.getOrCreateHardwareId(), /published atomically.*hard-link/i);
+    // Nothing was published and no temp file was left behind for a later caller
+    // to mistake for an identity.
+    await assert.rejects(stat(filePath), { code: 'ENOENT' });
+    assert.deepEqual(await readdir(directory), []);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('independent processes racing on an empty directory agree on the persisted identity', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-processes-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  const scriptPath = path.join(import.meta.dirname, 'fixtures', 'identity-first-create.mjs');
+  try {
+    // Real OS processes, no shared in-process state: this is the deployment case
+    // (Player Host restart racing the manager-driven helper).
+    const results = await Promise.all(
+      Array.from({ length: 4 }, () => new Promise<string>((resolve, reject) => {
+        const child = spawn(process.execPath, ['--import', 'tsx', scriptPath, filePath], {
+          cwd: import.meta.dirname, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
+        child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+        child.once('error', reject);
+        child.once('close', (code) => {
+          if (code === 0) resolve(stdout.trim());
+          else reject(new Error(`identity fixture exited ${code}: ${stderr}`));
+        });
+      })),
+    );
+    assert.equal(new Set(results).size, 1, `processes returned divergent identities: ${results.join(', ')}`);
+    const [persistedId] = results;
+    assert.match(persistedId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    assert.equal(await readPublishedIdentity(filePath), persistedId);
+    assert.deepEqual(await readdir(directory), ['player-identity.dpapi']);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a process stalled mid-publication never fails its peer, even past a retry deadline', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-process-stall-'));
+  const markerDirectory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-process-stall-marker-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  const markerPath = path.join(markerDirectory, 'publishing.marker');
+  const scriptPath = path.join(import.meta.dirname, 'fixtures', 'identity-first-create.mjs');
+  const launched: ReturnType<typeof spawn>[] = [];
+  const run = (env: NodeJS.ProcessEnv): Promise<string> => new Promise<string>((resolve, reject) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', scriptPath, filePath], {
+      cwd: import.meta.dirname, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, ...env },
+    });
+    launched.push(child);
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+    child.once('error', reject);
+    child.once('close', (code) => {
+      if (code === 0) resolve(stdout.trim());
+      else reject(new Error(`identity fixture exited ${code}: ${stderr}`));
+    });
+  });
+  try {
+    // The stalled process deliberately holds publication far longer than the
+    // 1 s bounded-retry window the previous design used.
+    const stalled = run({ IDENTITY_DELAY_MS: '6000', IDENTITY_READY_MARKER: markerPath });
+    for (let waited = 0; waited < 5_000 && !existsSync(markerPath); waited += 50) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(existsSync(markerPath), true, 'the stalled publisher never reached publication');
+
+    // While it is stalled the published path must be absent, never a
+    // zero-byte file that a peer could call corrupt.
+    await assert.rejects(stat(filePath), { code: 'ENOENT' });
+
+    // A peer process must succeed and publish in the meantime.
+    const peerId = await run({});
+    assert.match(peerId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+
+    // The stalled publisher must then adopt the peer's identity rather than
+    // failing closed or returning its own discarded candidate.
+    const stalledId = await stalled;
+    assert.equal(stalledId, peerId);
+    assert.equal(await readPublishedIdentity(filePath), peerId);
+    assert.deepEqual(await readdir(directory), ['player-identity.dpapi']);
+  } finally {
+    for (const child of launched) { if (!child.killed && child.exitCode === null) child.kill(); }
+    await rm(directory, { recursive: true, force: true });
+    await rm(markerDirectory, { recursive: true, force: true });
+  }
+});
+
+test('rejects an empty persisted identity instead of regenerating it', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-empty-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    // An empty file can only come from a non-atomic legacy writer or real
+    // corruption, so it must fail closed rather than silently mint a new ID.
+    await writeFile(filePath, '', 'utf8');
+    const store = createPlayerIdentityStore({ filePath, platform: 'win32' });
+    await assert.rejects(store.getOrCreateHardwareId(), /corrupt/i);
+    assert.equal(await readFile(filePath, 'utf8'), '');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('rejects a corrupt persisted identity without overwriting it', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-corrupt-'));
   const filePath = path.join(directory, 'player-identity.dpapi');
   try {
     await writeFile(filePath, 'not-a-valid-dpapi-blob', 'utf8');
-    // Advance a fake clock through the bounded retry window: the corrupt file
-    // must be rejected, never silently replaced with a fresh identity.
-    let clock = 0;
-    const store = createPlayerIdentityStore({
-      filePath,
-      platform: 'win32',
-      internal: { now: () => clock, sleep: async (ms) => { clock += ms; } },
-    });
+    const store = createPlayerIdentityStore({ filePath, platform: 'win32' });
     await assert.rejects(store.getOrCreateHardwareId(), /corrupt/i);
     assert.equal(await readFile(filePath, 'utf8'), 'not-a-valid-dpapi-blob');
   } finally {
