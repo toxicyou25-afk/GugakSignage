@@ -246,3 +246,45 @@ test('does not accept a healthy port when the owned child exited before readines
   assert.equal(child.stopped, true);
   assert.equal((await h.supervisor.health('manager')).state, 'failed');
 });
+
+test('a transient health miss does not permanently fail a live owned child', async (t) => {
+  let healthy = true;
+  const h = harness({ health: { async check() { return healthy; } } });
+  t.after(() => h.supervisor.shutdown());
+  await h.supervisor.start('manager');
+  healthy = false;
+  assert.equal((await h.supervisor.health('manager')).state, 'failed');
+  healthy = true;
+  const recovered = await h.supervisor.health('manager');
+  assert.equal(recovered.state, 'running');
+  assert.equal(recovered.healthy, true);
+  assert.equal(recovered.lastError, undefined);
+});
+
+test('a child whose cleanup stop fails stays owned so a later stop reaches it', async (t) => {
+  const child = new FakeChild();
+  let stopCalls = 0;
+  child.stop = async () => {
+    stopCalls += 1;
+    if (stopCalls === 1) throw new Error('stop failed');
+    child.stopped = true;
+  };
+  const h = harness({ spawn: { async start() { return child; } }, health: { async check() { throw new Error('probe failed'); } } });
+  t.after(() => h.supervisor.shutdown());
+  await assert.rejects(h.supervisor.start('manager'), /cleanup failed; runtime state is uncertain/);
+  await h.supervisor.stop('manager');
+  assert.equal(stopCalls, 2, 'the retained child is stopped instead of becoming untracked');
+  assert.equal(child.stopped, true);
+  assert.equal((await h.supervisor.health('manager')).state, 'stopped');
+});
+
+test('a failed start cannot spawn a replacement while the previous child is unconfirmed', async (t) => {
+  let spawns = 0;
+  const child = new FakeChild();
+  child.stop = async () => { throw new Error('stop failed'); };
+  const h = harness({ spawn: { async start() { spawns += 1; return child; } }, health: { async check() { throw new Error('probe failed'); } } });
+  t.after(() => h.supervisor.shutdown());
+  await assert.rejects(h.supervisor.start('manager'), /cleanup failed; runtime state is uncertain/);
+  await assert.rejects(h.supervisor.start('manager'), /stop failed/);
+  assert.equal(spawns, 1, 'no second child is spawned while the first may still own the port');
+});

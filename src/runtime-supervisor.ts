@@ -96,6 +96,12 @@ export class RuntimeSupervisor {
         if (!await this.adapters.tls.verify({ ...options.tls })) throw new Error('TLS identity/trust verification failed');
       }
       if (record.handle && record.state === 'running') return;
+      if (record.handle) {
+        // A previous child could not be confirmed stopped; terminate it before replacing it
+        // so two children can never own the same listener port.
+        try { await record.handle.stop(); record.handle = undefined; }
+        catch (error) { record.state = 'failed'; record.lastError = error; throw error; }
+      }
       record.state = 'starting'; record.lastError = undefined;
       const generation = ++record.generation;
       let handle: OwnedChild | undefined;
@@ -152,17 +158,25 @@ export class RuntimeSupervisor {
 
   health(role: RuntimeChildRole): Promise<ChildHealth> {
     return this.enqueueChild(role, async (record) => {
-      if (record.state !== 'running' || !record.handle) return this.snapshot(role, record, false);
+      // A live owned child is probed again after a failed check: one transient miss must not
+      // make the record permanently unhealthy while the caller counts consecutive misses.
+      if ((record.state !== 'running' && record.state !== 'failed') || !record.handle) {
+        return this.snapshot(role, record, false);
+      }
       if (record.handle.isAlive && !record.handle.isAlive()) {
-        record.state = 'failed'; record.lastError = new Error(`${role} owned child exited`);
+        record.state = 'failed'; record.lastError ??= new Error(`${role} owned child exited`);
         return this.snapshot(role, record, false);
       }
       try {
         const healthy = await this.adapters.health.check(role, record.handle, record.startOptions);
-        if (!healthy) { record.state = 'failed'; record.lastError = new Error(`${role} health check failed`); }
+        if (healthy) {
+          record.state = 'running'; record.lastError = undefined;
+        } else {
+          record.state = 'failed'; record.lastError ??= new Error(`${role} health check failed`);
+        }
         return this.snapshot(role, record, healthy);
       } catch (error) {
-        record.state = 'failed'; record.lastError = error;
+        record.state = 'failed'; record.lastError ??= error;
         return this.snapshot(role, record, false);
       }
     });
@@ -207,7 +221,7 @@ export class RuntimeSupervisor {
       if (!record.startOptions) throw new Error('Previous child start options are unavailable');
       const handle = await this.adapters.spawn.start(role, record.startOptions);
       if (this.closed || record.generation !== generation || record.state !== 'starting') {
-        await handle.stop();
+        await this.releaseOwnership(role, record, handle, new Error(`${role} recovery cancelled`));
         return;
       }
       let ready: boolean;
@@ -218,7 +232,7 @@ export class RuntimeSupervisor {
         return;
       }
       if (this.closed || record.generation !== generation || record.state !== 'starting') {
-        await handle.stop();
+        await this.releaseOwnership(role, record, handle, new Error(`${role} recovery cancelled`));
         return;
       }
       record.handle = handle; record.generation += 1; record.state = 'running'; record.lastError = undefined;
@@ -237,11 +251,19 @@ export class RuntimeSupervisor {
   }
 
   private async cleanupUnpublished(role: RuntimeChildRole, record: ChildRecord, handle: OwnedChild, cause: unknown): Promise<void> {
+    await this.releaseOwnership(role, record, handle, cause);
+    if (record.handle === handle) throw record.lastError;
+  }
+
+  /** Stops an unpublished child, keeping ownership of it when termination is not confirmed. */
+  private async releaseOwnership(role: RuntimeChildRole, record: ChildRecord, handle: OwnedChild, cause: unknown): Promise<void> {
     try { await handle.stop(); }
     catch (cleanupError) {
+      // Keep ownership of the child whose termination could not be confirmed, so a later
+      // stop()/shutdown() still reaches it instead of leaving an untracked process behind.
+      record.handle = handle;
       record.state = 'failed';
       record.lastError = new AggregateError([cause, cleanupError], `${role} child cleanup failed; runtime state is uncertain`);
-      throw record.lastError;
     }
   }
 
