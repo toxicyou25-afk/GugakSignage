@@ -264,9 +264,70 @@ test('reports the Host OS monitor snapshot to the authenticated Manager after re
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 'GUGAK1', hardwareId: 'spoofed-browser-id' }),
   });
   assert.equal(response.status, 200);
+  // Post-registration reporting no longer blocks the pairing response (issue #72),
+  // so the Manager sees the monitor report shortly after the renderer is unpaired.
+  const reportDeadline = Date.now() + 2_000;
+  while (!calls.some((call) => call.path === '/api/player/native-monitors')) {
+    assert.ok(Date.now() < reportDeadline, 'background monitor report did not reach the Manager');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   assert.deepEqual(calls.map((call) => call.path), ['/api/player/register', '/api/player/native-monitors']);
   assert.deepEqual(calls[1]?.monitors, monitors);
   assert.equal(calls[1]?.authorization, `Bearer ${token}`);
+});
+
+test('registration responds while native monitor reporting is still in flight', { timeout: 5_000 }, async (t) => {
+  let monitorCompleted = false;
+  let releaseMonitors!: () => void;
+  const monitorsReleased = new Promise<void>((resolve) => { releaseMonitors = resolve; });
+  let acceptedPlayerToken: string | null = null;
+  const manager = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on('end', () => {
+      if (req.url !== '/api/player/register') { res.destroy(); return; }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { playerToken?: string };
+      acceptedPlayerToken = body.playerToken ?? null;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ token: body.playerToken, device: { id: 'device-1' } }));
+    });
+  });
+  const managerUrl = await listen(manager);
+  const creds = credentials(token);
+  const hostServer = createPlayerHostApp({
+    managerUrl,
+    credentialStore: creds.store,
+    identityStore,
+    monitorProvider: async () => {
+      await monitorsReleased;
+      monitorCompleted = true;
+      return { supported: true, detectedAt: '2026-12-01T00:00:00.000Z', monitors: [] };
+    },
+  }).listen(0, '127.0.0.1');
+  t.after(async () => { releaseMonitors(); await new Promise((resolve) => setTimeout(resolve, 25)); await close(hostServer); await close(manager); });
+  const hostUrl = await new Promise<string>((resolve) => hostServer.once('listening', () => {
+    const address = hostServer.address();
+    assert.ok(address && typeof address !== 'string');
+    resolve(`http://127.0.0.1:${address.port}`);
+  }));
+  // A pairing response must not wait for native monitor discovery or Manager
+  // reporting (issue #72: the renderer stayed on the pairing screen while the
+  // Manager had already accepted the registration).
+  const stalled = new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error('pairing response stalled behind post-registration chores')), 2_000).unref();
+  });
+  const registration = fetch(`${hostUrl}/api/player/register`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 'GUGAK1', hardwareId: 'browser-hardware-id' }),
+  });
+  const response = await Promise.race([registration, stalled]);
+  assert.equal(response.status, 200);
+  const body = await response.json() as Record<string, unknown>;
+  assert.deepEqual(body.device, { id: 'device-1' });
+  assert.equal(monitorCompleted, false);
+  assert.match(acceptedPlayerToken ?? '', /^[a-f0-9]{64}$/);
+  assert.equal(creds.current(), acceptedPlayerToken);
+  assert.equal(JSON.stringify(body).includes(String(acceptedPlayerToken)), false);
+  releaseMonitors();
 });
 
 test('reports connected monitor changes to the Manager after successful Player heartbeats', { timeout: 5_000 }, async (t) => {
@@ -449,6 +510,7 @@ test('two LAN Player Hosts report monitors and receive only their assigned publi
     const creds = credentials();
     const assignmentPath = path.join(temp, `player-${suffix}`, 'control', 'screen-targets.json');
     const upstreamOrigins: string[] = [];
+    const upstreamPaths: string[] = [];
     const hostApp = createPlayerHostApp({
       managerUrl,
       credentialStore: creds.store,
@@ -459,6 +521,7 @@ test('two LAN Player Hosts report monitors and receive only their assigned publi
         const target = new URL(String(input));
         assert.equal(target.origin, managerUrl, 'a Player Host must contact only its configured local Manager');
         upstreamOrigins.push(target.origin);
+        upstreamPaths.push(target.pathname);
         return fetch(target, init);
       },
     });
@@ -476,11 +539,22 @@ test('two LAN Player Hosts report monitors and receive only their assigned publi
     const registered = await registration.json() as { device: { id: string } };
     assert.equal(registered.device.id, device.id);
     hosts.push({ server, url, assignmentPath, upstreamOrigins });
-    return { server, url, assignmentPath, monitor, upstreamOrigins };
+    return { server, url, assignmentPath, monitor, upstreamOrigins, upstreamPaths };
   };
 
   const playerA = await startRemotePlayer('A', deviceA);
   const playerB = await startRemotePlayer('B', deviceB);
+  // Registration follow-up chores (monitor report, screen-target refresh) now run
+  // after the pairing response (issue #72). Let them reach the Manager before
+  // simulating LAN-registered players, or a late screen-target refresh would
+  // flip last_host_local back on.
+  for (const player of [playerA, playerB]) {
+    const deadline = Date.now() + 2_000;
+    while (!player.upstreamPaths.includes('/api/player/screen-targets')) {
+      assert.ok(Date.now() < deadline, 'background screen-target refresh did not reach the Manager');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
   db.prepare('UPDATE devices SET last_host_local = 0 WHERE id IN (?, ?)').run(deviceA.id, deviceB.id);
 
   const siteResponse = await managerCall('/api/sites', {

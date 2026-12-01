@@ -127,9 +127,11 @@ export function createPlayerHostApp(options: PlayerHostOptions) {
             res.status(502).json({ error: 'Invalid Manager registration response' }); return;
           }
           if (receivedToken !== persistedRegistrationToken) await options.credentialStore.writeToken(receivedToken);
-          await reportNativeMonitors();
-          await refreshScreenTargets(receivedToken);
           const { token: _secret, ...rendererBody } = data;
+          // Post-registration reporting must never delay the pairing response: the
+          // renderer is unpaired until it receives this response, and the chores below
+          // can stall (native monitor discovery, Manager reachability).
+          void Promise.resolve(reportNativeMonitors()).then(() => refreshScreenTargets(receivedToken)).catch(() => {});
           res.json(rendererBody);
           return;
         }
@@ -277,9 +279,12 @@ export function createPlayerHostApp(options: PlayerHostOptions) {
         } catch {
           return { status: 503, body: JSON.stringify({ error: 'Player credential storage is unavailable' }), json: true };
         }
-        await reportNativeMonitors();
-        await refreshScreenTargets(acceptedToken);
+        // Respond as soon as the accepted token is persisted. Native monitor
+        // reporting and screen-target refresh are follow-up chores: awaiting them
+        // here left the renderer waiting on the pairing screen while the Manager
+        // had already accepted the registration (issue #72 CI pairing timeouts).
         const { token: _secret, ...rendererBody } = data;
+        void Promise.resolve(reportNativeMonitors()).then(() => refreshScreenTargets(acceptedToken)).catch(() => {});
         return { status: upstream.status, body: JSON.stringify(rendererBody), json: true };
       }).catch(() => ({ status: 503, body: JSON.stringify({ error: 'Player identity or credential storage is unavailable' }), json: true }));
       registrationsInFlight.set(key, registration);
