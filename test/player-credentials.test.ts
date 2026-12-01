@@ -272,10 +272,11 @@ test('a delayed first-create writer cannot publish a second identity after a com
         await rm(target, { force: true });
       },
       // The claim waiter parks here instead of polling, so its next read happens
-      // only after the delayed writer has published.
+      // only after the delayed writer has published. Later sleeps just yield.
       sleep: async () => {
         if (!claimWaiterParked) { claimWaiterParked = true; signalClaimWaiterSlept(); }
         await claimWaiterSleepGate;
+        await new Promise<void>((resolve) => setImmediate(resolve));
       },
     };
 
