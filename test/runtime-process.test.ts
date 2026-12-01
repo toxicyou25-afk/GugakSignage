@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn as nodeSpawn } from 'node:child_process';
 import test from 'node:test';
+import { loadLocalEnv } from '../src/env.js';
 import { RuntimeProcessSpawner, type RuntimeProcessDependencies } from '../src/runtime-process.js';
 
 test('spawns only the fixed Manager script using the current Node executable and owned stop', async (t) => {
@@ -128,4 +129,56 @@ test('owned runtime process output reaches the watchdog diagnostic sink', async 
   await new Promise<void>((resolve) => child.once?.('exit', () => resolve()));
   assert.ok(output.some((line) => line === 'stdout:manager-started\n'));
   assert.ok(output.some((line) => line === 'stderr:manager-diagnostic\n'));
+});
+
+test('Manager listener address is explicit so a saved loopback HOST cannot hide a LAN Manager', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'runtime-host-binding-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'dist'), { recursive: true });
+  await writeFile(path.join(root, 'dist', 'server.js'), '');
+  const envFile = path.join(root, '.env');
+  await writeFile(envFile, 'HOST=127.0.0.1\n');
+  let childEnvironment: NodeJS.ProcessEnv | undefined;
+  const spawn = ((executable: string, _args: readonly string[], options: { shell: false; env: NodeJS.ProcessEnv }) => {
+    childEnvironment = options.env;
+    return nodeSpawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+  }) as RuntimeProcessDependencies['spawn'];
+  const configuration = {
+    installRoot: root, envFile, managerMode: 'lan' as const, managerPort: 3443,
+    playerManagerUrl: 'https://127.0.0.1:3443', playerHostPort: 43127,
+    tls: {
+      certificateFile: path.join(root, 'manager.crt'),
+      privateKeyFile: path.join(root, 'manager.key'),
+      caFile: path.join(root, 'manager-ca.pem'),
+    },
+  };
+  const lan = new RuntimeProcessSpawner(configuration, {
+    spawn, parentEnvironment: { PATH: process.env.PATH, HOST: '127.0.0.1' },
+  });
+  const lanChild = await lan.start('manager', { network: 'integrated-lan' });
+  assert.equal(childEnvironment?.HOST, '0.0.0.0',
+    'an integrated-LAN Manager must bind every interface instead of inheriting the saved loopback HOST');
+  assert.equal(childEnvironment?.GUGAK_MODE, 'lan');
+  assert.equal(childEnvironment?.GUGAK_ENV_FILE, envFile);
+  await lanChild.stop();
+
+  // The child reads the saved environment file after these exports, and Node's loader keeps
+  // values that are already present, so the explicit listener address survives the file.
+  const previousHost = process.env.HOST;
+  try {
+    process.env.HOST = childEnvironment?.HOST;
+    assert.equal(loadLocalEnv(envFile), true);
+    assert.equal(process.env.HOST, '0.0.0.0', 'the saved loopback HOST must not override the explicit binding');
+  } finally {
+    if (previousHost === undefined) delete process.env.HOST;
+    else process.env.HOST = previousHost;
+  }
+
+  const standalone = new RuntimeProcessSpawner({ ...configuration, managerMode: 'standalone' }, {
+    spawn, parentEnvironment: { PATH: process.env.PATH, HOST: '0.0.0.0' },
+  });
+  const standaloneChild = await standalone.start('manager', { network: 'loopback' });
+  assert.equal(childEnvironment?.HOST, '127.0.0.1', 'a standalone Manager must stay on loopback');
+  assert.equal(childEnvironment?.GUGAK_MODE, 'standalone');
+  await standaloneChild.stop();
 });
