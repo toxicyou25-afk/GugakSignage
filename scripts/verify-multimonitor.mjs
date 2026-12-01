@@ -989,8 +989,12 @@ try {
   }
   step('로컬 직접 탐색 배정을 화면 배정에 저장', { deviceId: deviceValue, bindingId: savedLocalBindingId });
   const localStaleDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
-  localStaleDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?')
-    .run(new Date(Date.now() - 120_000).toISOString(), deviceValue);
+  const priorLocalHardwareId = localStaleDb.prepare('SELECT hardware_id FROM devices WHERE id = ?').get(deviceValue).hardware_id;
+  // The fixture Player has no hardware id, so an expired heartbeat alone
+  // would still render as "pending"; give it one so the aged state is the
+  // genuine offline status a registered local Player shows.
+  localStaleDb.prepare('UPDATE devices SET hardware_id = ?, last_seen = ? WHERE id = ?')
+    .run(priorLocalHardwareId || 'verify-local-offline-fixture', new Date(Date.now() - 120_000).toISOString(), deviceValue);
   localStaleDb.close();
   try {
     await admin.reload();
@@ -1026,7 +1030,8 @@ try {
     });
   } finally {
     const localRecoveryDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
-    localRecoveryDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(new Date().toISOString(), deviceValue);
+    localRecoveryDb.prepare('UPDATE devices SET hardware_id = ?, last_seen = ? WHERE id = ?')
+      .run(priorLocalHardwareId, new Date().toISOString(), deviceValue);
     localRecoveryDb.close();
   }
   // Recovery: with a fresh heartbeat the direct scan re-authorizes the saved
