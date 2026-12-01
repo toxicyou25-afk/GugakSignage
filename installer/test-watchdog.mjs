@@ -27,6 +27,10 @@ try {
     path.join(opsDir, 'watchdog-role.mjs'),
   );
   fs.copyFileSync(
+    path.join(repoRoot, 'installer', 'ops', 'watchdog-runtime-manager.mjs'),
+    path.join(opsDir, 'watchdog-runtime-manager.mjs'),
+  );
+  fs.copyFileSync(
     path.join(repoRoot, 'installer', 'ops', 'watchdog-health.mjs'),
     path.join(opsDir, 'watchdog-health.mjs'),
   );

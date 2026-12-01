@@ -46,7 +46,7 @@ test('non-Player Host watchdog roles ignore stale persisted remote screen assign
   const opsDir = path.join(installDir, 'ops');
   fs.mkdirSync(opsDir, { recursive: true });
   for (const file of [
-    'watchdog.mjs', 'watchdog-role.mjs', 'watchdog-health.mjs', 'admin-startup.mjs',
+    'watchdog.mjs', 'watchdog-role.mjs', 'watchdog-runtime-manager.mjs', 'watchdog-health.mjs', 'admin-startup.mjs',
     'player-state.mjs', 'player-adoption.mjs', 'player-windows.mjs', 'cdp-websocket.mjs',
   ]) {
     fs.copyFileSync(path.join(repoRoot, 'installer', 'ops', file), path.join(opsDir, file));

@@ -18,6 +18,7 @@ import { classifyPlayerState } from './watchdog-health.mjs';
 import { openAdminOnStartup } from './admin-startup.mjs';
 import { verifyAdoptedPlayerStillOwned, verifyPlayerProcessIdentity } from './player-adoption.mjs';
 import { createServerChildEnvironment, managerHealthCaCertificates, resolveWatchdogHealthTarget, resolveWatchdogRole, shouldAutoStartPlayerBrowser, verifyRuntimeManagerProcessIdentity } from './watchdog-role.mjs';
+import { retirePreviousManagerProcess } from './watchdog-runtime-manager.mjs';
 import {
   clearPlayerCommand,
   desiredAfterBrowserExit,
@@ -223,6 +224,8 @@ let lastBrowserState = null;
 let lastBrowserStateKind = null;
 let lastBrowserResponsive = null;
 let previousServerChecked = false;
+let previousManagerRetirement = null;
+let managerRetirementUncertain = false;
 const adminStartupState = { attempted: false };
 const playerStartupState = { attempted: false };
 let playerDesired = persistedPlayerState.desired === 'running' ? 'running' : 'stopped';
@@ -273,6 +276,8 @@ function writeState() {
     haltedReason,
     haltedComponent,
     stoppedReason,
+    managerRetirementUncertain,
+    previousManagerRetirement,
     updatedAt: new Date().toISOString(),
   };
   const temporary = statePath + '.tmp';
@@ -889,8 +894,82 @@ function scheduleBrowserRestart(reason) {
   }, delayMs);
 }
 
+/**
+ * Manager must never be adopted while the effective preference disables it. The
+ * transition target wins so a disabling transition is judged by its destination.
+ */
+function managerPreferenceDisabled() {
+  if (!runtimeSettingsEnabled) return false;
+  const effective = runtimeTransitionTarget || runtimePreferences;
+  return effective?.managerEnabled === false;
+}
+
+function previousManagerPid() {
+  const pid = Number(previousState?.serverPid || 0);
+  return Number.isInteger(pid) && pid > 0 ? pid : 0;
+}
+
+/** A Player must never start while a disabled Manager's shutdown is unconfirmed. */
+function playerStartBlockedByManagerUncertainty() {
+  return managerRetirementUncertain && managerPreferenceDisabled();
+}
+
+/**
+ * A previous watchdog run can leave an owned Manager running while the saved
+ * preference now disables Manager. Retirement stops that process without ever
+ * adopting it as the active runtime. When termination cannot be confirmed the
+ * error propagates so callers fail closed instead of starting a Player-only
+ * runtime beside a live Manager.
+ */
+async function retirePreviousManagerForDisabledPreference(reason) {
+  if (!managerPreferenceDisabled()) return false;
+  previousServerChecked = true;
+  if (previousManagerRetirement) return previousManagerRetirement.outcome === 'terminated';
+  const previousPid = previousManagerPid();
+  if (server && server.pid === previousPid) return false;
+  try {
+    const result = await retirePreviousManagerProcess({
+      previousPid,
+      expected: {
+        nodePath: path.resolve(config.nodePath || process.execPath),
+        nodePaths: [
+          path.resolve(process.execPath),
+          ...(config.nodePath ? [path.resolve(config.nodePath)] : []),
+        ],
+        serverPath: path.join(installDir, 'dist', 'server.js'),
+      },
+      isAlive: processIsAlive,
+      readProcessInfo: readWindowsProcessInfo,
+      stopProcess: (child) => killProcessTree(child),
+    });
+    previousManagerRetirement = result;
+    managerRetirementUncertain = false;
+    if (result.outcome === 'terminated') {
+      writeLog('WARN', 'previously owned Manager stopped because the saved preference disables Manager', { pid: result.pid, reason });
+    } else if (result.outcome === 'replaced') {
+      writeLog('WARN', 'recorded Manager PID now belongs to another process; no owned Manager is running', { pid: result.pid, reason });
+    }
+    writeState();
+    return result.outcome === 'terminated';
+  } catch (error) {
+    managerRetirementUncertain = true;
+    writeLog('ERROR', 'previously owned Manager could not be proven stopped while Manager is disabled', {
+      pid: previousPid, reason, message: error.message, code: error.code,
+    });
+    writeState();
+    throw error;
+  }
+}
+
 async function adoptPreviousServer() {
   if (previousServerChecked) return false;
+  if (managerPreferenceDisabled()) {
+    // Never adopt a Manager the saved preference disables; retirement owns it.
+    if (processIsAlive(previousManagerPid())) {
+      writeLog('WARN', 'previous Manager process was not adopted because the saved preference disables Manager', { pid: previousManagerPid() });
+    }
+    return false;
+  }
   previousServerChecked = true;
   const previousPid = Number(previousState?.serverPid || 0);
   if (!processIsAlive(previousPid)) return false;
@@ -1375,7 +1454,10 @@ async function stopManagedManager() {
   serverActionBusy = true;
   clearTimer(serverRestartTimer);
   serverRestartTimer = null;
-  if (!server && !previousServerChecked) await adoptPreviousServer();
+  if (!server) {
+    if (managerPreferenceDisabled()) await retirePreviousManagerForDisabledPreference('manager-stop');
+    else if (!previousServerChecked) await adoptPreviousServer();
+  }
   const child = server;
   try {
     if (child?.adopted) await killProcessTree(child);
@@ -1426,6 +1508,7 @@ async function startManagedManager(network, reason = 'runtime-settings') {
 async function startManagedPlayer(network) {
   if (!runtimeSupervisor) throw new Error('Runtime supervisor is not initialized');
   if (shuttingDown || halted) throw new Error('Watchdog is stopping');
+  if (playerStartBlockedByManagerUncertainty()) throw new Error('Manager state is uncertain; Player must not start before reconciliation succeeds');
   const { options } = runtimeChildPlan('player', network);
   await runtimeSupervisor.start('player', options);
   const health = await runtimeSupervisor.health('player');
@@ -1447,6 +1530,7 @@ async function stopManagedPlayer(options = {}) {
 }
 
 function autoStartPlayerBrowserForPreferences(preferences, reason) {
+  if (playerStartBlockedByManagerUncertainty()) return false;
   if (!shouldAutoStartPlayerBrowser(config.playerAutoStart, preferences)) return false;
   if (shuttingDown || browser || browserActionBusy || playerDesired === 'running') return false;
   playerStartupState.attempted = true;
@@ -1519,6 +1603,7 @@ async function reconcileSavedPreferencesToRuntime() {
   if (saved.playerEnabled ? !player.healthy : player.state !== 'stopped') throw new Error('Player Host state could not be reconciled');
   runtimeTransition.reconcile(saved);
   runtimePreferences = saved;
+  managerRetirementUncertain = false;
   if (shouldResumePlayer && saved.playerEnabled) {
     playerDesired = 'running';
     playerUrl = normalizeRuntimePlayerUrl(previousPlayerUrl);
@@ -1664,11 +1749,21 @@ async function initializeRuntimeSettings() {
       writeLog('ERROR', 'runtime startup reconciliation failed; settings remain locked until recovery succeeds', { message: error.message });
     }
   } else {
+    let managerRetirementFailed = false;
     if (runtimePreferences.managerEnabled) {
       try { await startManagedManager(runtimePreferences.lanEnabled ? 'integrated-lan' : 'loopback', 'startup'); }
       catch (error) { writeLog('ERROR', 'Manager runtime startup failed; local settings remain available', { message: error.message }); }
+    } else {
+      try { await retirePreviousManagerForDisabledPreference('startup'); }
+      catch (error) {
+        managerRetirementFailed = true;
+        writeLog('CRITICAL', 'previously owned Manager could not be proven stopped; Player startup is blocked until reconciliation succeeds', { message: error.message });
+        // Keep the transition marker so local settings report uncertain state and
+        // require an explicit reconcile before any further runtime change.
+        try { fs.writeFileSync(runtimeTransitionMarker, 'pending\n', { encoding: 'utf8', flag: 'wx', mode: 0o600 }); } catch { /* already pending */ }
+      }
     }
-    if (runtimePreferences.playerEnabled) {
+    if (runtimePreferences.playerEnabled && !managerRetirementFailed) {
       try { await startManagedPlayer(runtimePreferences.lanEnabled ? 'integrated-lan' : 'loopback'); }
       catch (error) { writeLog('ERROR', 'Player Host runtime startup failed; local settings remain available', { message: error.message }); }
     }
@@ -1846,7 +1941,8 @@ async function superviseServer() {
 }
 
 async function superviseRuntimePlayer() {
-  if (!runtimeSettingsEnabled || !runtimeSupervisor || shuttingDown || !runtimePreferences?.playerEnabled) return;
+  if (!runtimeSettingsEnabled || !runtimeSupervisor || shuttingDown || !runtimePreferences?.playerEnabled ||
+      playerStartBlockedByManagerUncertainty()) return;
   // Background recovery must not race a settings transition: otherwise it can
   // restart a Player Host that the transition intentionally stopped.
   if (runtimeTransitionBusy) return;
