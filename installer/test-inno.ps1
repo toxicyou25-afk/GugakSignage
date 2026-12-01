@@ -343,7 +343,7 @@ try {
 
     $runtimeHashBeforeUpgrade = Get-StableFileHash -Path $installedNode
     $liveUpgradeLog = Join-Path $testRoot 'inno-live-runtime-upgrade.log'
-    $liveUpgradeArguments = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOSTART=1 /HEADLESS=1 /DIR="' + $installDir + '" /DATADIR="' + $dataDir + '" /PORT=' + $port + ' /WATCHDOGTASK="' + $taskName + '" /DESKTOPDIR="' + $desktopDir + '" /STARTMENUDIR="' + $startMenuDir + '" /PLAYERPROFILE="' + $profileDir + '" /LOG="' + $liveUpgradeLog + '"'
+    $liveUpgradeArguments = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /HEADLESS=1 /DIR="' + $installDir + '" /DATADIR="' + $dataDir + '" /PORT=' + $port + ' /WATCHDOGTASK="' + $taskName + '" /DESKTOPDIR="' + $desktopDir + '" /STARTMENUDIR="' + $startMenuDir + '" /PLAYERPROFILE="' + $profileDir + '" /LOG="' + $liveUpgradeLog + '"'
     $liveUpgrade = Start-Process -FilePath $SetupExe -ArgumentList $liveUpgradeArguments -Wait -PassThru -WindowStyle Hidden
     if ($liveUpgrade.ExitCode -ne 0) { throw "실행 중인 내장 Node 설치 업그레이드 실패: exit=$($liveUpgrade.ExitCode), log=$liveUpgradeLog" }
     if ((Get-StableFileHash -Path $installedNode) -ne $runtimeHashBeforeUpgrade) {
