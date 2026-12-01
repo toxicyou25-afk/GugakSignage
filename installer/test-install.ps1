@@ -148,6 +148,14 @@ if ($LifecycleOnly) {
         if ([IO.File]::ReadAllText($installScript) -notmatch '\$RuntimePreferences\.playerEnabled -and -not \$RuntimePreferences\.managerEnabled') {
             throw "install.json playerAutoStart must follow the saved preferences so Player-only installs open the signage browser."
         }
+        $installerRoleDefaultsText = [IO.File]::ReadAllText($installScript)
+        if ([regex]::Matches($installerRoleDefaultsText, '-DefaultManagerEnabled \$roleRuntimeDefaults\.managerEnabled').Count -lt 4 -or
+            [regex]::Matches($installerRoleDefaultsText, '-DefaultPlayerEnabled \$roleRuntimeDefaults\.playerEnabled').Count -lt 4) {
+            throw "Every installer runtime preference default must come from the selected setup role, including the readiness read."
+        }
+        if ($installerRoleDefaultsText -match '-DefaultManagerEnabled\s+\(-not\s+\$remotePlayerOnlySetup\)') {
+            throw "An installer preference default still ignores the explicit Player-only role."
+        }
         $explicitModePath = Join-Path $lifecycleRoot "explicit-mode\control\runtime-preferences.json"
         $explicitModeBefore = Get-OrCreateRuntimePreferences -PreferencesPath $explicitModePath -PreviousConfig $null -EffectiveAutoStartEnabled $true -DefaultManagerEnabled $true -DefaultPlayerEnabled $true -DefaultLanEnabled $false
         $explicitModeAfter = Get-OrCreateRuntimePreferences -PreferencesPath $explicitModePath -PreviousConfig $null -EffectiveAutoStartEnabled $false -DefaultManagerEnabled $false -DefaultPlayerEnabled $false -DefaultLanEnabled $false -NetworkModeWasExplicit -RequestedLanEnabled $true

@@ -628,7 +628,7 @@ function Wait-ServerHealth {
     }
     $client = [System.Net.Http.HttpClient]::new($handler)
     $client.Timeout = [TimeSpan]::FromSeconds(2)
-    $savedRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $DataDir 'control\runtime-preferences.json') -PreviousConfig $previousConfig -EffectiveAutoStartEnabled $false -DefaultManagerEnabled (-not $remotePlayerOnlySetup) -DefaultPlayerEnabled $true -DefaultLanEnabled ($networkModeSelected -eq 'lan') -ReadOnly
+    $savedRuntimePreferences = Get-OrCreateRuntimePreferences -PreferencesPath (Join-Path $DataDir 'control\runtime-preferences.json') -PreviousConfig $previousConfig -EffectiveAutoStartEnabled $false -DefaultManagerEnabled $roleRuntimeDefaults.managerEnabled -DefaultPlayerEnabled $roleRuntimeDefaults.playerEnabled -DefaultLanEnabled ($networkModeSelected -eq 'lan') -ReadOnly
     $healthTarget = Get-InstallHealthTarget -RuntimePreferences $savedRuntimePreferences -WatchdogRole $watchdogRole -NetworkMode $Mode -ManagerPort $Port -HttpsManagerBaseUrl $ManagerBaseUrl
     $healthUrl = $healthTarget.url
     $healthService = $healthTarget.service
