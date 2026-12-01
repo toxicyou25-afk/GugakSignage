@@ -191,6 +191,8 @@ let playerHostPid = null;
 let runtimePreferences = null;
 let runtimeLegacyPreferences = null;
 let runtimeTransitionTarget = null;
+/** True while a settings transition or reconciliation owns the runtime state. */
+let runtimeTransitionBusy = false;
 let runtimeSupervisor = null;
 let runtimeTransition = null;
 let runtimeModules = null;
@@ -1491,6 +1493,16 @@ async function reconcileRuntimeToSaved() {
   if (!runtimeModules?.readRuntimePreferences || !runtimeSupervisor || !runtimeTransition || !runtimeLegacyPreferences) {
     throw new Error('Runtime reconciliation is not initialized');
   }
+  // Hold background supervision while reconciliation replaces the running set.
+  runtimeTransitionBusy = true;
+  try {
+    return await reconcileSavedPreferencesToRuntime();
+  } finally {
+    runtimeTransitionBusy = false;
+  }
+}
+
+async function reconcileSavedPreferencesToRuntime() {
   const saved = runtimeModules.readRuntimePreferences(runtimePreferencesFile, runtimeLegacyPreferences);
   const shouldResumePlayer = playerDesired === 'running';
   const previousPlayerUrl = playerUrl;
@@ -1568,7 +1580,9 @@ async function initializeRuntimeSettings() {
     startManager: (network) => startManagedManager(network),
     stopManager: () => stopManagedManager(),
     startPlayer: (network) => startManagedPlayer(network),
-    stopPlayer: () => stopManagedPlayer(),
+    // A settings transition restarts the Player Host without discarding the
+    // operator's playback intent; only disabling Player stops the browser.
+    stopPlayer: () => stopManagedPlayer({ keepPlayback: true }),
     setOwnedAutoStart: (enabled) => executeRuntimeAutostart(enabled),
   };
   runtimeTransition = new transitionModule.RuntimeTransitionAdapter(capabilities);
@@ -1581,13 +1595,28 @@ async function initializeRuntimeSettings() {
     legacyPreferences: legacy,
     adapter: {
       async apply(from, to) {
+        const previousTarget = runtimeTransitionTarget;
+        const resumePlayback = to.playerEnabled && playerDesired === 'running';
         runtimeTransitionTarget = to;
-        await runtimeTransition.apply(from, to, { tlsIdentityAvailable: await verifyRuntimeManagerTls({
-          identity: runtimeTlsFiles.certificateFile || '', trust: runtimeTlsFiles.caFile || '',
-        }) });
+        runtimeTransitionBusy = true;
+        try {
+          await runtimeTransition.apply(from, to, { tlsIdentityAvailable: await verifyRuntimeManagerTls({
+            identity: runtimeTlsFiles.certificateFile || '', trust: runtimeTlsFiles.caFile || '',
+          }) });
+        } catch (error) {
+          // A rejected transition changed nothing, so stop advertising its target:
+          // recovery must keep using the state that is actually persisted.
+          if (error && typeof error === 'object' && error.stateMayDiffer === false) {
+            runtimeTransitionTarget = previousTarget ?? runtimePreferences;
+          }
+          throw error;
+        } finally {
+          runtimeTransitionBusy = false;
+        }
         runtimePreferences = to;
         writeState();
         autoStartPlayerBrowserForPreferences(to, 'runtime-settings-auto-start');
+        if (resumePlayback && !browser) void startBrowser('runtime-settings-restart');
       },
       reconcile: () => reconcileRuntimeToSaved(),
     },
@@ -1747,6 +1776,9 @@ async function checkBrowserHealth() {
 
 async function superviseServer() {
   if (!server || shuttingDown) return;
+  // A settings transition owns the runtime until it settles; acting on the
+  // half-applied state would restart processes the transition just stopped.
+  if (runtimeTransitionBusy) return;
   if (runtimeSettingsEnabled && !runtimePreferences?.managerEnabled) return;
   try {
     if (runtimeSettingsEnabled && server.runtimeManaged) {
@@ -1815,6 +1847,9 @@ async function superviseServer() {
 
 async function superviseRuntimePlayer() {
   if (!runtimeSettingsEnabled || !runtimeSupervisor || shuttingDown || !runtimePreferences?.playerEnabled) return;
+  // Background recovery must not race a settings transition: otherwise it can
+  // restart a Player Host that the transition intentionally stopped.
+  if (runtimeTransitionBusy) return;
   try {
     const health = await runtimeSupervisor.health('player');
     playerHostPid = health.pid ?? null;
@@ -1918,7 +1953,7 @@ if (runtimeSettingsEnabled) {
 }
 
 const serverTimer = setInterval(() => {
-  if ((!runtimeSettingsEnabled || runtimePreferences?.managerEnabled) && !server && !serverRestartTimer && !shuttingDown) {
+  if ((!runtimeSettingsEnabled || runtimePreferences?.managerEnabled) && !server && !serverRestartTimer && !shuttingDown && !runtimeTransitionBusy) {
     scheduleServerRestart('missing-process');
   }
   void superviseServer();
