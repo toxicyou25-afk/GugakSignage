@@ -276,19 +276,27 @@
         unassignedDisplayIds: [],
       } : null;
       if (initialInventoryError) {
-        if (localMonitorInventory) refreshAssignmentMonitorOptions(view, {
-          devices: [localMonitorInventory],
-          localMonitorDeviceId: localResult.supported && !localResult.error ? localDeviceId : null,
-        });
         throw initialInventoryError;
       }
       const inventory = await request(`/api/sites/${encodeURIComponent(active.siteId)}/monitor-inventory`);
       if (!list.isConnected) return;
-      if (localMonitorInventory) {
+      const localCandidates = inventory.devices.filter((device) => device.localHost);
+      if (!localCandidates.some((device) => device.deviceId === localDeviceId)) {
+        localDeviceId = localCandidates.length === 1 ? localCandidates[0].deviceId : null;
+      }
+      if (localDeviceId && hasLocalSnapshot && !localMonitorInventory) {
+        localMonitorInventory = {
+          monitorReport: { reported: true, reportedAt: localResult.detectedAt, ageMs: 0, monitors: localMonitors },
+        };
+      }
+      // A directly scanned monitor is bindable only while the Manager confirms
+      // that this device is a fresh local host, as the save endpoint requires.
+      const confirmedLocalDevice = inventory.devices.find((device) => device.deviceId === localDeviceId);
+      const localBindingConfirmed = Boolean(localMonitorInventory && confirmedLocalDevice?.localHost);
+      if (localBindingConfirmed) {
         const index = inventory.devices.findIndex((device) => device.deviceId === localDeviceId);
-        if (index >= 0) inventory.devices[index] = {
+        inventory.devices[index] = {
           ...inventory.devices[index],
-          localHost: true,
           monitorReport: localMonitorInventory.monitorReport,
           assignments: inventory.devices[index].assignments.map((assignment) => ({
             ...assignment,
@@ -297,9 +305,8 @@
             )),
           })),
         };
-        else inventory.devices.unshift(localMonitorInventory);
       }
-      inventory.localMonitorDeviceId = hasLocalSnapshot ? localDeviceId : null;
+      inventory.localMonitorDeviceId = localBindingConfirmed ? localDeviceId : null;
       refreshAssignmentMonitorOptions(view, inventory);
       status.textContent = `생성 ${dateTime(inventory.generatedAt)} · 15초 간격 확인`;
       {
@@ -336,10 +343,7 @@
       }
     } catch (error) {
       failed = true;
-      disableStaleMonitorOptions(view, localMonitorInventory ? {
-        devices: [localMonitorInventory],
-        localMonitorDeviceId: localResult?.supported && !localResult.error ? localDeviceId : null,
-      } : { devices: [] });
+      disableStaleMonitorOptions(view);
       status.textContent = '장소별 모니터 보고를 확인할 수 없습니다.';
       list.innerHTML = `<div class="site-monitor-inventory-error"><p class="form-error">${page(error.message)}</p><button class="btn btn-ghost btn-sm" type="button" data-topology-action="retry-monitor-inventory">모니터 보고 다시 시도</button><h4>이 PC의 모니터 변경 이력</h4>${historyMarkup()}</div>`;
     } finally {
@@ -353,7 +357,7 @@
     const identityHint = (monitor) => monitor.identityStatus === 'ambiguous'
       ? ' · 식별 모호 · 번호 확인 후 수동 배정'
       : monitor.identityStatus === 'supplement-qualified' ? ' · 보조 식별자로 구분' : '';
-    const monitorChoices = (device) => device?.deviceId === inventory.localMonitorDeviceId && device.monitorReport.reported
+    const monitorChoices = (device) => device && device.deviceId === inventory.localMonitorDeviceId && device.monitorReport.reported
       ? device.monitorReport.monitors.filter((monitor) => typeof monitor.bindingId === 'string' && /^MONITOR\\/iu.test(monitor.bindingId))
       : device?.status === 'online' && device.monitorReport.reported
       ? device.monitorReport.monitors.filter((monitor) => typeof monitor.bindingId === 'string' && /^MONITOR\\/iu.test(monitor.bindingId))
@@ -399,7 +403,7 @@
       monitorSelect.value = selectedExists || selected ? selected : '';
       monitorSelect.disabled = !deviceSelect.value;
       const help = row.querySelector('[data-screen-monitor-help]');
-      if (help) help.textContent = device?.deviceId === inventory.localMonitorDeviceId
+      if (help) help.textContent = device && device.deviceId === inventory.localMonitorDeviceId
         ? '이 PC에서 직접 감지한 모니터를 선택할 수 있습니다.'
         : device?.status === 'offline'
         ? '오프라인 PC입니다. 마지막 보고는 새 배정에 사용할 수 없습니다.'

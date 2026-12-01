@@ -236,11 +236,11 @@ try {
   await admin.waitForSelector('[data-topology-action="retry-monitor-inventory"]', { timeout: 10_000 });
   const localDeviceBeforeRetry = await admin.locator('.screen-assignment').first().locator('[data-screen-device]').inputValue();
   const localOptionsBeforeRetry = await admin.locator('.screen-assignment').first().locator('[data-screen-native-monitor] option')
-    .evaluateAll((options) => options.map((option) => option.value));
-  if (!localOptionsBeforeRetry.includes(localFallbackMonitor.bindingId)) {
-    throw new Error('모니터 인벤토리 오류 시 현재 PC의 직접 탐색 결과가 화면 선택기에서 제거되었습니다.');
+    .evaluateAll((options) => options.filter((option) => !option.disabled).map((option) => option.value));
+  if (localOptionsBeforeRetry.includes(localFallbackMonitor.bindingId)) {
+    throw new Error('인벤토리 확인 실패 시 로컬 모니터가 배정 가능한 선택지로 남았습니다.');
   }
-  step('인벤토리 요청 오류 중에도 현재 PC의 직접 모니터 배정 유지', { deviceId: localDeviceBeforeRetry });
+  step('인벤토리 확인 실패 시 새로운 모니터 배정 차단', { deviceId: localDeviceBeforeRetry });
   await admin.click('[data-topology-action="retry-monitor-inventory"]');
   await admin.waitForFunction(() => {
     const status = document.querySelector('[data-native-monitors-status]')?.textContent || '';
@@ -261,6 +261,38 @@ try {
     throw new Error('bindingId가 없는 모니터가 논리 화면에 잘못 연결되어 표시됩니다: ' + unboundLocalText);
   }
   step('이 PC의 직접 모니터 탐색 결과를 화면 배정에 유지', { deviceId: localDeviceId, bindingId: localFallbackMonitor.bindingId });
+  // Reproduce #71: keep the editor open while the local Player's last-seen
+  // timestamp expires. A new local scan must not authorize a stale Player.
+  const staleLocalDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+  const priorHardwareId = staleLocalDb.prepare('SELECT hardware_id FROM devices WHERE id = ?').get(localDeviceId).hardware_id;
+  staleLocalDb.prepare('UPDATE devices SET hardware_id = ?, last_seen = ? WHERE id = ?')
+    .run(priorHardwareId || 'issue71-local-fixture', new Date(Date.now() - 120_000).toISOString(), localDeviceId);
+  staleLocalDb.close();
+  await admin.waitForFunction((deviceId) => {
+    const row = document.querySelector(`[data-site-monitor-device="${CSS.escape(deviceId)}"]`);
+    return row?.classList.contains('is-offline');
+  }, localDeviceId, { timeout: 25_000 });
+  const staleLocalOptions = await admin.locator('.screen-assignment').first().locator('[data-screen-native-monitor] option')
+    .evaluateAll((options) => options.filter((option) => !option.disabled).map((option) => option.value));
+  if (staleLocalOptions.includes(localFallbackMonitor.bindingId)) {
+    throw new Error('오프라인 로컬 Player의 모니터가 저장 가능한 선택지로 표시됩니다.');
+  }
+  const restoredLocalDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+  restoredLocalDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(new Date().toISOString(), localDeviceId);
+  restoredLocalDb.close();
+  await admin.waitForFunction((deviceId) => {
+    const row = document.querySelector(`[data-site-monitor-device="${CSS.escape(deviceId)}"]`);
+    return row?.classList.contains('is-online');
+  }, localDeviceId, { timeout: 25_000 });
+  const restoredLocalOptions = await admin.locator('.screen-assignment').first().locator('[data-screen-native-monitor] option')
+    .evaluateAll((options) => options.filter((option) => !option.disabled).map((option) => option.value));
+  if (!restoredLocalOptions.includes(localFallbackMonitor.bindingId)) {
+    throw new Error('로컬 Player 연결 복구 후 모니터 선택지가 복구되지 않았습니다.');
+  }
+  const resetLocalDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+  resetLocalDb.prepare('UPDATE devices SET hardware_id = ? WHERE id = ?').run(priorHardwareId, localDeviceId);
+  resetLocalDb.close();
+  step('로컬 Player 연결 만료와 복구에 따라 모니터 선택지 갱신');
   await admin.waitForFunction(() => {
     const status = document.querySelector('[data-native-monitors-status]')?.textContent || '';
     return status !== '보고 정보를 불러오는 중…';
@@ -653,6 +685,8 @@ try {
   await admin.locator('.screen-assignment').nth(0).locator('[data-screen-device]').selectOption(deviceValue);
   const staleRemoteAt = new Date(Date.now() - 120_000).toISOString();
   const staleRemoteDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+  // Keep the local fixture fresh while independently expiring the remote PC.
+  staleRemoteDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(new Date().toISOString(), localDeviceId);
   staleRemoteDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(staleRemoteAt, secondDeviceId);
   staleRemoteDb.prepare('UPDATE player_monitor_reports SET snapshot_json = ?, reported_at = ? WHERE device_id = ?')
     .run(JSON.stringify(remoteMonitors), staleRemoteAt, secondDeviceId);
