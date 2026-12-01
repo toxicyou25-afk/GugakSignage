@@ -52,7 +52,14 @@ const runtimeTransitionMarker = runtimePreferencesFile + '.transition-pending';
 const roleConfig = resolveWatchdogRole(config);
 const { role, serverEntry, healthService, healthPort, playerUrl: configuredPlayerUrl, playerAutoStart, managerUrl, managerCaFile } = roleConfig;
 const configuredWatchdog = config.watchdog || {};
-const healthTarget = resolveWatchdogHealthTarget(config, roleConfig);
+// The LAN Manager health endpoint requires a local TLS identity and base URL. A
+// remote Player-only installation keeps the integrated role without either, so
+// resolve the local Manager target only when a local Manager health check runs.
+let localManagerHealthTargetCache = null;
+function resolveLocalManagerHealthTarget() {
+  if (!localManagerHealthTargetCache) localManagerHealthTargetCache = resolveWatchdogHealthTarget(config, roleConfig);
+  return localManagerHealthTargetCache;
+}
 const watchdogConfig = {
   healthIntervalMs: 5000,
   browserCheckIntervalMs: 15000,
@@ -925,6 +932,31 @@ async function adoptPreviousServer() {
   }
 }
 
+/**
+ * A Player Host spawned by a previous watchdog can survive a crash and keep its
+ * listening port. The new supervisor has no handle for it, so recover ownership
+ * before spawning a replacement or reporting Player disabled.
+ */
+async function releaseSurvivingPlayerHost() {
+  const previousPid = Number(previousState?.playerHostPid || 0);
+  if (!previousPid || previousPid === process.pid || !processIsAlive(previousPid)) return false;
+  try {
+    const processInfo = await readWindowsProcessInfo(previousPid);
+    const expectedNodePath = path.resolve(config.nodePath || process.execPath);
+    const expectedScriptPath = path.join(installDir, 'dist', 'player-host-main.js');
+    if (!verifyRuntimeManagerProcessIdentity(processInfo, { nodePath: expectedNodePath, serverPath: expectedScriptPath })) {
+      writeLog('WARN', 'surviving Player Host was not adopted because ownership could not be verified', { pid: previousPid });
+      return false;
+    }
+    await killProcessTree({ pid: previousPid });
+    writeLog('INFO', 'stopped the Player Host that survived the previous watchdog', { pid: previousPid });
+    return true;
+  } catch (error) {
+    writeLog('WARN', 'surviving Player Host cleanup failed', { pid: previousPid, message: error.message });
+    return false;
+  }
+}
+
 async function startServer(reason) {
   if (runtimeSettingsEnabled) {
     if (!runtimePreferences?.managerEnabled || shuttingDown || server || halted) return;
@@ -1264,7 +1296,7 @@ async function replaceBrowser(reason) {
 }
 
 async function checkServerHealth() {
-  return fetchHealthTarget(healthTarget, healthService);
+  return fetchHealthTarget(resolveLocalManagerHealthTarget(), healthService);
 }
 
 function isLoopbackHostname(hostname) {
@@ -1401,9 +1433,12 @@ async function startManagedPlayer(network) {
   writeState();
 }
 
-async function stopManagedPlayer() {
+async function stopManagedPlayer(options = {}) {
   if (!runtimeSupervisor) return;
-  if (browser) await stopBrowser('player-role-disabled');
+  // A temporary restart keeps the operator's playback intent so the browser is
+  // resumed once the new Player Host is ready; only disabling Player stops it.
+  const keepPlayback = options.keepPlayback === true;
+  if (browser) await stopBrowser(keepPlayback ? 'runtime-settings-restart' : 'player-role-disabled', !keepPlayback);
   await runtimeSupervisor.stop('player');
   playerHostPid = null;
   writeState();
@@ -1501,10 +1536,14 @@ async function initializeRuntimeSettings() {
     importDist('runtime-preferences.js'), importDist('runtime-transition.js'), importDist('runtime-supervisor.js'),
     importDist('runtime-process.js'), importDist('local-settings-app.js'),
   ]);
-  runtimeModules = { ...transitionModule, ...supervisorModule, ...processModule };
+  runtimeModules = { ...preferenceModule, ...transitionModule, ...supervisorModule, ...processModule };
   envModule.loadLocalEnv(envFile);
   process.env.GUGAK_ROLE = config.role === 'manager' ? 'manager' : 'all';
   process.env.GUGAK_MODE = 'standalone';
+  // The saved .env keeps the Manager's LAN binding (HOST=0.0.0.0). This process only
+  // hosts the loopback settings service, so force its own loopback listener address
+  // instead of inheriting a LAN binding that standalone mode rejects.
+  process.env.HOST = '127.0.0.1';
   process.env.DATA_DIR = path.resolve(config.dataDir);
   process.env.PORT = String(managerPort);
   runtimeAppConfig = configModule.loadConfig({ rootDir: installDir, dataDir: path.resolve(config.dataDir) });
@@ -1587,6 +1626,7 @@ async function initializeRuntimeSettings() {
     readinessIntervalMs: 250,
   });
   if (!fs.existsSync(runtimePreferencesFile)) preferenceModule.writeRuntimePreferences(runtimePreferencesFile, runtimePreferences);
+  await releaseSurvivingPlayerHost();
   if (fs.existsSync(runtimeTransitionMarker)) {
     try {
       await reconcileRuntimeToSaved();

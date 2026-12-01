@@ -305,6 +305,47 @@ try {
     if ($invalidAdminUrl -ne "http://127.0.0.1:3000/admin/") { throw "잘못된 포트의 관리자 URL fallback이 잘못되었습니다: $invalidAdminUrl" }
     $results.adminUrlPortFallback = $true
 
+    # An integrated combined LAN install stores an HTTPS adminUrl; the launcher must open it
+    # instead of refusing HTTPS for a non-manager role (PR #66 review).
+    $combinedLanApp = Join-Path $tempRoot "combined-lan-app"
+    New-Item -ItemType Directory -Path $combinedLanApp -Force | Out-Null
+    $combinedManifest = [pscustomobject]@{ role = "integrated"; mode = "lan"; port = 4123; adminUrl = "https://manager.example:4123/admin/" }
+    [IO.File]::WriteAllText((Join-Path $combinedLanApp "install.json"), ($combinedManifest | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+    $combinedAdminUrl = (& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $openAdminScript -InstallDir $combinedLanApp -PrintOnly | Out-String).Trim()
+    if ($combinedAdminUrl -ne "https://manager.example:4123/admin/") { throw "Integrated combined LAN HTTPS adminUrl was not opened: $combinedAdminUrl" }
+    $results.adminUrlCombinedLanHttps = $true
+
+    # The saved runtime network preference is authoritative: a LAN-off preference must win
+    # over a stale manifest LAN mode so the shortcut still reaches the loopback listener (PR #66 review).
+    $prefApp = Join-Path $tempRoot "pref-off-app"
+    $prefData = Join-Path $prefApp "data"
+    New-Item -ItemType Directory -Path (Join-Path $prefData "control") -Force | Out-Null
+    $prefManifest = [pscustomobject]@{ role = "manager"; mode = "lan"; port = 4123; dataDir = $prefData }
+    [IO.File]::WriteAllText((Join-Path $prefApp "install.json"), ($prefManifest | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+    $offPreferences = '{"version":1,"managerEnabled":true,"playerEnabled":false,"lanEnabled":false,"autoStartEnabled":false}'
+    [IO.File]::WriteAllText((Join-Path $prefData "control\runtime-preferences.json"), $offPreferences, [Text.UTF8Encoding]::new($false))
+    $prefAdminUrl = (& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $openAdminScript -InstallDir $prefApp -PrintOnly | Out-String).Trim()
+    if ($prefAdminUrl -ne "http://127.0.0.1:4123/admin/") { throw "Saved LAN-off preference did not override the manifest LAN mode: $prefAdminUrl" }
+    $results.adminUrlRuntimeLanPreference = $true
+
+    # A runtime that disables the local Manager has no admin page; the launcher must refuse the
+    # fallback URL for that Player-only runtime (PR #66 review).
+    $playerRuntimeApp = Join-Path $tempRoot "player-runtime-app"
+    $playerRuntimeData = Join-Path $playerRuntimeApp "data"
+    New-Item -ItemType Directory -Path (Join-Path $playerRuntimeData "control") -Force | Out-Null
+    $playerRuntimeManifest = [pscustomobject]@{ role = "integrated"; mode = "lan"; port = 4123; dataDir = $playerRuntimeData }
+    [IO.File]::WriteAllText((Join-Path $playerRuntimeApp "install.json"), ($playerRuntimeManifest | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+    $playerPreferences = '{"version":1,"managerEnabled":false,"playerEnabled":true,"lanEnabled":true,"autoStartEnabled":false}'
+    [IO.File]::WriteAllText((Join-Path $playerRuntimeData "control\runtime-preferences.json"), $playerPreferences, [Text.UTF8Encoding]::new($false))
+    $playerRuntimeOutput = ""
+    $playerRuntimeFailed = $false
+    try {
+        $playerRuntimeOutput = (& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $openAdminScript -InstallDir $playerRuntimeApp -PrintOnly 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $playerRuntimeOutput -match "Player-only install has no local Manager admin page") { $playerRuntimeFailed = $true }
+    } catch { $playerRuntimeFailed = $true }
+    if (-not $playerRuntimeFailed) { throw "Manager-disabled runtime still produced an admin URL: $playerRuntimeOutput" }
+    $results.adminUrlManagerDisabledRefused = $true
+
     $fakeTask = [pscustomobject]@{
         Description = "Unrelated task"
         Actions = @([pscustomobject]@{

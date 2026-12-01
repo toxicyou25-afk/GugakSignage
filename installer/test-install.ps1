@@ -465,6 +465,44 @@ $missingManagerAdminArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $openA
 $missingManagerAdminProcess = Start-Process -FilePath (Get-Command powershell.exe).Source -ArgumentList $missingManagerAdminArgs -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $missingManagerAdminStdout -RedirectStandardError $missingManagerAdminStderr
 $missingManagerAdminError = if (Test-Path -LiteralPath $missingManagerAdminStderr) { [IO.File]::ReadAllText($missingManagerAdminStderr) } else { '' }
 if ($missingManagerAdminProcess.ExitCode -eq 0 -or $missingManagerAdminError -notmatch "no adminUrl") { throw "LAN Manager without adminUrl fell back to HTTP or returned an unexpected error." }
+$adminPreferenceDataDir = Join-Path $openAdminFixture "data"
+$adminPreferenceFile = Join-Path $adminPreferenceDataDir "control\runtime-preferences.json"
+New-Item -ItemType Directory -Path (Split-Path -Parent $adminPreferenceFile) -Force | Out-Null
+[IO.File]::WriteAllText($openAdminConfig, (@{ role = "integrated"; mode = "lan"; port = 31415; dataDir = $adminPreferenceDataDir; managerBaseUrl = "https://gugak.internal:31415"; adminUrl = "https://gugak.internal:31415/admin/" } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+$combinedLanAdminUrlOutput = @(& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $openAdminScript -InstallDir $openAdminFixture -PrintOnly)
+if ($LASTEXITCODE -ne 0 -or [string]$combinedLanAdminUrlOutput[-1] -ne "https://gugak.internal:31415/admin/") {
+    Remove-Item -LiteralPath $setupModeValidationRoot -Recurse -Force -ErrorAction SilentlyContinue
+    throw "Combined LAN admin opener rejected the HTTPS administrator URL of an integrated install."
+}
+$lanPreference = @{ version = 1; managerEnabled = $true; playerEnabled = $true; lanEnabled = $false; autoStartEnabled = $true }
+[IO.File]::WriteAllText($adminPreferenceFile, ($lanPreference | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+$savedLanOffAdminUrlOutput = @(& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $openAdminScript -InstallDir $openAdminFixture -PrintOnly)
+if ($LASTEXITCODE -ne 0 -or [string]$savedLanOffAdminUrlOutput[-1] -ne "http://127.0.0.1:31415/admin/") {
+    Remove-Item -LiteralPath $setupModeValidationRoot -Recurse -Force -ErrorAction SilentlyContinue
+    throw "Admin opener ignored a saved LAN-off preference and kept the stale HTTPS URL."
+}
+$lanPreference.lanEnabled = $true
+[IO.File]::WriteAllText($adminPreferenceFile, ($lanPreference | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($openAdminConfig, (@{ role = "integrated"; mode = "standalone"; port = 31415; dataDir = $adminPreferenceDataDir; managerBaseUrl = "https://gugak.internal:31415"; adminUrl = "http://127.0.0.1:31415/admin/" } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+$savedLanOnAdminUrlOutput = @(& (Get-Command powershell.exe).Source -NoProfile -ExecutionPolicy Bypass -File $openAdminScript -InstallDir $openAdminFixture -PrintOnly)
+if ($LASTEXITCODE -ne 0 -or [string]$savedLanOnAdminUrlOutput[-1] -ne "https://gugak.internal:31415/admin/") {
+    Remove-Item -LiteralPath $setupModeValidationRoot -Recurse -Force -ErrorAction SilentlyContinue
+    throw "Admin opener ignored a saved LAN-on preference and kept the stale HTTP URL."
+}
+$lanPreference.managerEnabled = $false
+[IO.File]::WriteAllText($adminPreferenceFile, ($lanPreference | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($openAdminConfig, (@{ role = "integrated"; mode = "lan"; port = 31415; dataDir = $adminPreferenceDataDir } | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+$remotePlayerStdout = Join-Path $setupModeValidationRoot "remote-player-admin.stdout.txt"
+$remotePlayerStderr = Join-Path $setupModeValidationRoot "remote-player-admin.stderr.txt"
+$remotePlayerArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $openAdminScript + '" -InstallDir "' + $openAdminFixture + '" -PrintOnly'
+$remotePlayerProcess = Start-Process -FilePath (Get-Command powershell.exe).Source -ArgumentList $remotePlayerArgs -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $remotePlayerStdout -RedirectStandardError $remotePlayerStderr
+$remotePlayerError = if (Test-Path -LiteralPath $remotePlayerStderr) { [IO.File]::ReadAllText($remotePlayerStderr) } else { '' }
+if ($remotePlayerProcess.ExitCode -eq 0 -or $remotePlayerError -notmatch "Player-only install") {
+    Remove-Item -LiteralPath $setupModeValidationRoot -Recurse -Force -ErrorAction SilentlyContinue
+    throw "A Manager-disabled remote Player install still opened a local administrator page."
+}
+Remove-Item -LiteralPath $adminPreferenceDataDir -Recurse -Force -ErrorAction SilentlyContinue
+
 $powershellExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
 $invalidModeCases = @(
     @{ args = @("-Role", "manager", "-Mode", "lan"); name = "manager-missing-cert-key" },

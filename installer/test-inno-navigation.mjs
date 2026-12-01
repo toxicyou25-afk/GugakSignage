@@ -31,3 +31,18 @@ test("remote Player Manager URL and CA remain optional setup data, not install-t
   assert.match(source, /do not select an install role/);
   assert.doesNotMatch(source, /RolePage/);
 });
+
+test("saved network preference survives upgrades and only an operator edit forces -Mode", () => {
+  // The wizard records the saved/pre-selected index, tracks an explicit /MODE override
+  // and operator clicks, and only forwards -Mode when the selection actually changed.
+  assert.match(source, /ModeInitialIndex\s*:=\s*ModePage\.SelectedValueIndex;/);
+  assert.match(source, /ModeSelectionChanged\s*:=\s*ExpandConstant\('\{param:MODE\|\}'\)\s*<>\s*'';/);
+  // TInputOptionWizardPage exposes no OnClick event; the option buttons are the
+  // page's checklist box, so the operator change is captured through OnClickCheck.
+  assert.match(source, /ModePage\.CheckListBox\.OnClickCheck\s*:=\s*@ModePageClick;/);
+  assert.match(source, /ModeSelectionChanged\s*:=\s*ModePage\.SelectedValueIndex\s*<>\s*ModeInitialIndex;/);
+  assert.match(
+    source,
+    /Parameters := Parameters \+ ' -Role "' \+ GetRoleArg\(''\) \+ '"';\s*\r?\n\s*if ModeSelectionChanged then\s*\r?\n\s*Parameters := Parameters \+ ' -Mode "' \+ GetModeArg\(''\) \+ '"';/i
+  );
+});

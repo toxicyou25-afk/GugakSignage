@@ -57,9 +57,14 @@ var
   DataDirChangeConfirmed: Boolean;
   DataDirWasSpecified: Boolean;
   DataDirResolutionIsExisting: Boolean;
+  ModeInitialIndex: Integer;
+  ModeSelectionChanged: Boolean;
   SetupFailed: Boolean;
 
 function ReadExistingDataDir(AppDir: String): String;
+  forward;
+
+procedure ModePageClick(Sender: TObject);
   forward;
 
 function GetDefaultDataDir(): String;
@@ -172,6 +177,12 @@ begin
   ModePage.Add('내부망 연결 (HTTPS 인증서 필요)');
   if ExistingLanMode then ModePage.SelectedValueIndex := 1 else ModePage.SelectedValueIndex := 0;
   if ExpandConstant('{param:MODE|}') = 'lan' then ModePage.SelectedValueIndex := 1;
+  { The saved runtime preferences own the network choice. Only an operator change
+    to this wizard page becomes an explicit -Mode override, so an upgrade cannot
+    replace a preference changed later in local settings. }
+  ModeInitialIndex := ModePage.SelectedValueIndex;
+  ModeSelectionChanged := ExpandConstant('{param:MODE|}') <> '';
+  ModePage.CheckListBox.OnClickCheck := @ModePageClick;
 
   TlsPage := CreateInputQueryPage(ModePage.ID, 'LAN connections', 'Configure local Manager TLS or an existing remote Manager', 'For this PC’s Manager, enter certificate, private key, HTTPS base URL, and its existing administrator password. For a Player that connects to another PC, enter that Manager’s HTTPS URL and CA certificate; these connection fields do not select an install role.');
   TlsPage.Add('Local Manager certificate (leave blank for remote Player only):', False);
@@ -256,6 +267,13 @@ end;
 function GetModeArg(Param: String): String;
 begin
   if ModePage.SelectedValueIndex = 1 then Result := 'lan' else Result := 'standalone';
+end;
+
+procedure ModePageClick(Sender: TObject);
+begin
+  { The saved runtime preferences own the network choice. Record an operator change
+    so only that becomes an explicit -Mode override for install.ps1. }
+  ModeSelectionChanged := ModePage.SelectedValueIndex <> ModeInitialIndex;
 end;
 
 function IsHttpsBaseUrl(Value: String): Boolean;
@@ -428,7 +446,9 @@ begin
     '" -ProfileDir "' + GetProfileDir('') + '"' +
     ' -NodePath "' + ExpandConstant('{app}\runtime\node-v24.22.3-win-x64\node.exe') + '"' +
     GetDataDirChangeFlag('') + GetNoStartFlag('') + GetHeadlessFlag('');
-  Parameters := Parameters + ' -Role "' + GetRoleArg('') + '" -Mode "' + GetModeArg('') + '"';
+  Parameters := Parameters + ' -Role "' + GetRoleArg('') + '"';
+  if ModeSelectionChanged then
+    Parameters := Parameters + ' -Mode "' + GetModeArg('') + '"';
   AdminSecretFile := '';
   try
     if GetModeArg('') = 'lan' then
