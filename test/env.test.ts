@@ -53,3 +53,37 @@ test('GUGAK_ENV_FILE은 설치된 서버의 환경 파일 위치를 지정한다
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('dataDir을 넘겨도 환경 파일의 DB_PATH와 UPLOAD_DIR를 유지한다', () => {
+  const previous = {
+    DB_PATH: process.env.DB_PATH,
+    UPLOAD_DIR: process.env.UPLOAD_DIR,
+    DATA_DIR: process.env.DATA_DIR,
+    GUGAK_MODE: process.env.GUGAK_MODE,
+    GUGAK_ROLE: process.env.GUGAK_ROLE,
+    HOST: process.env.HOST,
+  };
+  try {
+    process.env.GUGAK_ROLE = 'manager';
+    process.env.GUGAK_MODE = 'standalone';
+    process.env.HOST = '127.0.0.1';
+    process.env.DATA_DIR = path.resolve('runtime-data');
+    process.env.DB_PATH = path.resolve('configured/signage.sqlite');
+    process.env.UPLOAD_DIR = path.resolve('configured/uploads');
+    const config = loadConfig({ dataDir: path.resolve('runtime-data') } as never);
+    assert.equal(config.dbPath, path.resolve('configured/signage.sqlite'),
+      'an explicitly configured database path must not be replaced by the dataDir override');
+    assert.equal(config.uploadDir, path.resolve('configured/uploads'));
+    delete process.env.DB_PATH;
+    delete process.env.UPLOAD_DIR;
+    const defaults = loadConfig({ dataDir: path.resolve('runtime-data') } as never);
+    assert.equal(defaults.dbPath, path.join(path.resolve('runtime-data'), 'signage.sqlite'));
+    assert.equal(defaults.uploadDir, path.join(path.resolve('runtime-data'), 'uploads'),
+      'without an explicit UPLOAD_DIR the dataDir override still supplies the default');
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

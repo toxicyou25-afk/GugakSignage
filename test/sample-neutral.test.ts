@@ -9,8 +9,49 @@ import { imageSize } from 'image-size';
 import { loadConfig } from '../src/config.js';
 import { openDatabase, get, run } from '../src/db.js';
 import { seedDatabase, seedSummary } from '../src/seed.js';
+import { initializeSettingsDatabase } from '../src/runtime-bootstrap.js';
+import { initializeAdminPassword, verifyAdminPassword } from '../src/admin-password.js';
 
 const rootDir = path.resolve(import.meta.dirname, '..');
+
+test('settings-first startup seeds a new database and preserves an existing database', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gugak-settings-first-'));
+  try {
+    const options = { rootDir, dataDir: dir, dbPath: path.join(dir, 'signage.sqlite'),
+      uploadDir: path.join(dir, 'uploads'), seedSamples: true, adminPassword: '0000' };
+    const fresh = loadConfig(options);
+    const db = initializeSettingsDatabase(fresh);
+    try { assert.ok(get(db, "SELECT id FROM devices WHERE id = 'dev-sample-lobby'")); }
+    finally { db.close(); }
+    const existing = loadConfig(options);
+    const reopened = initializeSettingsDatabase(existing);
+    try { assert.equal(get<{ n: number }>(reopened, 'SELECT COUNT(*) AS n FROM devices')?.n, 1); }
+    finally { reopened.close(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('settings-first initialization preserves existing data and the database administrator password', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gugak-settings-existing-'));
+  try {
+    const options = { rootDir, dataDir: dir, dbPath: path.join(dir, 'signage.sqlite'),
+      uploadDir: path.join(dir, 'uploads'), seedSamples: true, adminPassword: '0000' };
+    const initial = loadConfig(options);
+    const original = openDatabase(initial.dbPath);
+    try {
+      initializeAdminPassword(original, initial);
+      run(original, 'INSERT INTO contents(id,name,kind,created_at) VALUES(?,?,?,?)',
+        'user-content', 'user image', 'image', new Date().toISOString());
+    } finally { original.close(); }
+    const existing = loadConfig({ ...options, adminPassword: 'Installer-Configured-Password' });
+    const reopened = initializeSettingsDatabase(existing);
+    try {
+      assert.ok(get(reopened, "SELECT id FROM contents WHERE id = 'user-content'"));
+      assert.equal(get<{ n: number }>(reopened, 'SELECT COUNT(*) AS n FROM devices')?.n, 0);
+      assert.equal(verifyAdminPassword(reopened, '0000'), true);
+      assert.equal(verifyAdminPassword(reopened, 'Installer-Configured-Password'), false);
+    } finally { reopened.close(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('seed와 프로토타입 샘플에 특정 기관명이 남지 않는다', () => {
   const files = [

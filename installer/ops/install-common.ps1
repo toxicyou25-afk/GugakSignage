@@ -578,12 +578,13 @@ function Test-ShortcutOwnedByInstall {
     )
     if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) { return $true }
     $targetPath = [GugakShortcutNative]::GetTargetPath($ShortcutPath)
-    $arguments = [GugakShortcutNative]::GetArguments($ShortcutPath)
+    $arguments = [GugakShortcutNative]::GetArguments($ShortcutPath).Trim()
     $workingDirectory = [GugakShortcutNative]::GetWorkingDirectory($ShortcutPath)
     $wscript = Join-Path $env:SystemRoot "System32\wscript.exe"
     $launcher = Join-Path $InstallDir "ops\watchdog-launch.vbs"
+    $expectedArguments = '//B //NoLogo "' + $launcher + '"'
     return ((Test-PathEqual -Left $targetPath -Right $wscript) -and
-        $arguments.IndexOf($launcher, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        [string]::Equals($arguments, $expectedArguments, [StringComparison]::OrdinalIgnoreCase) -and
         (Test-PathEqual -Left $workingDirectory -Right $InstallDir))
 }
 
@@ -594,12 +595,13 @@ function Test-AdminShortcutOwnedByInstall {
     )
     if (-not (Test-Path -LiteralPath $ShortcutPath -PathType Leaf)) { return $true }
     $targetPath = [GugakShortcutNative]::GetTargetPath($ShortcutPath)
-    $arguments = [GugakShortcutNative]::GetArguments($ShortcutPath)
+    $arguments = [GugakShortcutNative]::GetArguments($ShortcutPath).Trim()
     $workingDirectory = [GugakShortcutNative]::GetWorkingDirectory($ShortcutPath)
     $wscript = Join-Path $env:SystemRoot "System32\wscript.exe"
     $launcher = Join-Path $InstallDir "ops\admin-launch.vbs"
+    $expectedArguments = '//B //NoLogo "' + $launcher + '"'
     return ((Test-PathEqual -Left $targetPath -Right $wscript) -and
-        $arguments.IndexOf($launcher, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        [string]::Equals($arguments, $expectedArguments, [StringComparison]::OrdinalIgnoreCase) -and
         (Test-PathEqual -Left $workingDirectory -Right $InstallDir))
 }
 
@@ -609,16 +611,16 @@ function Test-ScheduledTaskOwnedByInstall {
         [Parameter(Mandatory = $true)][string]$InstallDir
     )
     if (-not $Task -or ([string]$Task.Description).IndexOf("GugakSignage", [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $false }
+    if ([string]$Task.TaskPath -ne '\') { return $false }
+    $actions = @($Task.Actions)
+    if ($actions.Count -ne 1) { return $false }
     $wscript = Join-Path $env:SystemRoot "System32\wscript.exe"
     $launcher = Join-Path $InstallDir "ops\watchdog-launch.vbs"
-    foreach ($action in @($Task.Actions)) {
-        if ((Test-PathEqual -Left ([string]$action.Execute) -Right $wscript) -and
-            ([string]$action.Arguments).IndexOf($launcher, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-            (Test-PathEqual -Left ([string]$action.WorkingDirectory) -Right $InstallDir)) {
-            return $true
-        }
-    }
-    return $false
+    $expectedArguments = '//B //NoLogo "' + $launcher + '"'
+    $action = $actions[0]
+    return (Test-PathEqual -Left ([string]$action.Execute) -Right $wscript) -and
+        [string]::Equals(([string]$action.Arguments).Trim(), $expectedArguments, [StringComparison]::OrdinalIgnoreCase) -and
+        (Test-PathEqual -Left ([string]$action.WorkingDirectory) -Right $InstallDir)
 }
 
 function Read-EnvFileLines {

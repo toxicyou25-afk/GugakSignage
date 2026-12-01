@@ -2,6 +2,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+function normalizeWindowsProcessPath(value) {
+  return path.win32.normalize(String(value || '').replace(/^\\\\\?\\/u, '')).replace(/\\/gu, '/').toLowerCase();
+}
+
+export function verifyRuntimeManagerProcessIdentity(processInfo, expected) {
+  if (!processInfo || !expected || !processInfo.executablePath || !processInfo.commandLine ||
+      !expected.nodePath || !expected.serverPath) return false;
+  const executablePath = normalizeWindowsProcessPath(processInfo.executablePath);
+  const nodePath = normalizeWindowsProcessPath(expected.nodePath);
+  const commandLine = normalizeWindowsProcessPath(processInfo.commandLine);
+  const serverPath = normalizeWindowsProcessPath(expected.serverPath);
+  return executablePath === nodePath && commandLine.includes(nodePath) && commandLine.includes(serverPath);
+}
+
 const HEALTH_SERVICES = {
   integrated: 'gugak-signage',
   manager: 'gugak-signage',
@@ -19,10 +33,10 @@ export function managerHealthCaCertificates(tlsApi, configuredCertificateBundle)
   ])];
 }
 
-function loopbackPlayerUrl(value) {
+function loopbackPlayerUrl(value, expectedPort = 43127) {
   let url;
   try { url = new URL(String(value || '')); } catch { throw new Error('Player Host install requires a valid loopback Player URL.'); }
-  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.port !== '43127' ||
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.port !== String(expectedPort) ||
       url.pathname !== '/player/' || url.username || url.password || url.search || url.hash) {
     throw new Error('Player Host URL must use http://127.0.0.1:43127/player/ without query or credentials.');
   }
@@ -54,7 +68,8 @@ function playerManagerConnection(config) {
 export function resolveWatchdogRole(config) {
   const role = config.role ?? 'integrated';
   if (!Object.hasOwn(HEALTH_SERVICES, role)) throw new Error('Invalid install role.');
-  const defaultPort = role === 'player-host' ? 43127 : config.port;
+  const playerHostPort = config.playerHostPort ?? 43127;
+  const defaultPort = role === 'player-host' ? playerHostPort : config.port;
   if (!Number.isInteger(defaultPort) || defaultPort < 1 || defaultPort > 65535) {
     throw new Error('Invalid install health or entry configuration for role: ' + role);
   }
@@ -71,15 +86,31 @@ export function resolveWatchdogRole(config) {
     throw new Error('Invalid install health or entry configuration for role: ' + role);
   }
   const playerUrl = role === 'player-host'
-    ? loopbackPlayerUrl(config.playerUrl ?? 'http://127.0.0.1:43127/player/')
-    : (config.playerUrl ?? `http://127.0.0.1:${config.port}/player/`);
+    ? loopbackPlayerUrl(config.playerUrl ?? `http://127.0.0.1:${playerHostPort}/player/`, playerHostPort)
+    : config.runtimeSettingsVersion === 1
+      ? `http://127.0.0.1:${playerHostPort}/player/`
+      : (config.playerUrl ?? `http://127.0.0.1:${config.port}/player/`);
   const managerConnection = role === 'player-host' ? playerManagerConnection(config) : null;
   return {
     ...defaults,
     playerUrl,
+    // Install-level gate for the legacy role-based playback startup. Runtime-settings
+    // installs derive the effective decision from the saved preferences instead.
     playerAutoStart: role === 'player-host' && config.playerAutoStart !== false,
     ...(managerConnection || {}),
   };
+}
+
+/**
+ * A runtime that keeps Player enabled without a local Manager has no one to send
+ * /api/player/launch, so the watchdog opens the signage browser itself. The install
+ * level opt-out still wins, and a local Manager owns browser startup when enabled.
+ */
+export function shouldAutoStartPlayerBrowser(installPlayerAutoStart, preferences) {
+  if (installPlayerAutoStart === false) return false;
+  if (!preferences || typeof preferences.playerEnabled !== 'boolean' ||
+      typeof preferences.managerEnabled !== 'boolean') return false;
+  return preferences.playerEnabled && !preferences.managerEnabled;
 }
 
 export function createServerChildEnvironment(environment, config, roleConfig) {
@@ -99,7 +130,8 @@ export function createServerChildEnvironment(environment, config, roleConfig) {
 }
 
 export function resolveWatchdogHealthTarget(config, roleConfig = resolveWatchdogRole(config)) {
-  if (roleConfig.role !== 'manager' || config.mode !== 'lan') {
+  const managerRuntime = roleConfig.role === 'manager' || roleConfig.role === 'integrated';
+  if (!managerRuntime || config.mode !== 'lan') {
     return { url: `http://127.0.0.1:${roleConfig.healthPort}/api/health` };
   }
   if (!config.managerBaseUrl || !config.tlsCertFile) {

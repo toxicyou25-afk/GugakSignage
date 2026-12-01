@@ -32,7 +32,7 @@ if (config.role === 'player') {
   process.once('SIGINT', shutdownPlayerHost);
   process.once('SIGTERM', shutdownPlayerHost);
 } else {
-const httpsManager = config.role === 'manager' && config.mode !== 'standalone';
+const httpsManager = config.mode !== 'standalone';
 const tlsOptions = httpsManager ? loadTlsOptions(config) : undefined;
 if (
   process.env.GUGAK_INSTALLED === '1' &&

@@ -12,6 +12,9 @@ $ErrorActionPreference = "Stop"
 $commonPath = Join-Path $PSScriptRoot "ops\install-common.ps1"
 if (-not (Test-Path -LiteralPath $commonPath)) { $commonPath = Join-Path $PSScriptRoot "..\ops\install-common.ps1" }
 . $commonPath
+$runtimeAutostartPath = Join-Path $PSScriptRoot "ops\runtime-autostart.ps1"
+if (-not (Test-Path -LiteralPath $runtimeAutostartPath)) { $runtimeAutostartPath = Join-Path $PSScriptRoot "..\ops\runtime-autostart.ps1" }
+. $runtimeAutostartPath
 $installDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $configPath = Join-Path $installDir "install.json"
 if (-not (Test-Path -LiteralPath $configPath)) {
@@ -53,6 +56,7 @@ if ($Disable) {
         }
         Disable-ScheduledTask -TaskName $taskName | Out-Null
     }
+    $null = Set-RuntimeAutoStartPreference -TargetInstallDir $installDir -Enabled $false
     if (-not $KeepRunning) {
         & (Join-Path $installDir "ops\stop.ps1") -Quiet
     }
@@ -67,6 +71,7 @@ if ($Enable) {
     if (-not (Test-ScheduledTaskOwnedByInstall -Task $task -InstallDir $installDir)) {
         throw "같은 이름의 다른 자동 실행 작업이므로 변경하지 않았습니다: $taskName"
     }
+    $null = Set-RuntimeAutoStartPreference -TargetInstallDir $installDir -Enabled $true
     Enable-ScheduledTask -TaskName $taskName | Out-Null
     Start-ScheduledTask -TaskName $taskName
     Write-Host "[GugakSignage] 자동 실행을 켜고 watchdog을 시작했습니다."
@@ -80,6 +85,7 @@ if ($Restart) {
     if (-not (Test-ScheduledTaskOwnedByInstall -Task $task -InstallDir $installDir)) {
         throw "같은 이름의 다른 자동 실행 작업이므로 변경하지 않았습니다: $taskName"
     }
+    $null = Set-RuntimeAutoStartPreference -TargetInstallDir $installDir -Enabled $true
     Enable-ScheduledTask -TaskName $taskName | Out-Null
     & (Join-Path $installDir "ops\stop.ps1") -Quiet
     Start-ScheduledTask -TaskName $taskName

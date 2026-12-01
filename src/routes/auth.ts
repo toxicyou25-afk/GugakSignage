@@ -56,7 +56,7 @@ export function authRoutes(db: DB, config: AppConfig): Router {
       return;
     }
     recordAdminLoginSuccess(db, clientKeyHash);
-    setSessionCookie(res, config.sessionSecret, adminSessionEpoch(db), config.role === 'manager' && config.mode !== 'standalone');
+    setSessionCookie(res, config.sessionSecret, adminSessionEpoch(db), config.mode !== 'standalone');
     res.json({ ok: true });
   });
 

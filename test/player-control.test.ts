@@ -39,9 +39,27 @@ test('기기 실행 요청은 관리자 제어 파일에 로컬 재생기 URL과
   const serverInstance = JSON.parse(fs.readFileSync(serverInstancePath(tempDir), 'utf8'));
   assert.equal(command.serverInstanceId, serverInstance.id);
   assert.equal(serverInstance.pid, process.pid);
-  assert.equal(command.playerUrl, 'http://127.0.0.1:3456/player/?code=GUGAK1&reconnect=1');
+  assert.equal(command.playerUrl, 'http://127.0.0.1:43127/player/?code=GUGAK1&reconnect=1');
   assert.equal(result.command.id, command.id);
   assert.equal(result.state.desired, 'stopped');
+});
+
+test('combined LAN launches the local Player Host instead of bypassing Manager TLS', () => {
+  const result = requestPlayerLaunch({ ...config, role: 'all', mode: 'lan' }, {
+    id: 'local-device',
+    name: 'Local screen',
+    pairing_code: 'LOCAL1',
+  });
+  assert.equal(result.command.playerUrl, 'http://127.0.0.1:43127/player/?code=LOCAL1&reconnect=1');
+});
+
+test('combined standalone launches the local Player Host independently of Manager HTTP', () => {
+  const result = requestPlayerLaunch({ ...config, role: 'all', mode: 'standalone' }, {
+    id: 'local-device',
+    name: 'Local screen',
+    pairing_code: 'LOCAL2',
+  });
+  assert.equal(result.command.playerUrl, 'http://127.0.0.1:43127/player/?code=LOCAL2&reconnect=1');
 });
 
 test('재생기 실행 명령은 물리 화면 배정을 함께 보존한다', () => {

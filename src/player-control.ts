@@ -164,7 +164,8 @@ export function readPlayerState(dataDir: string): PlayerControlState {
 }
 
 export function playerLaunchUrl(config: AppConfig, device: Pick<DeviceRow, 'pairing_code'>): string {
-  const url = new URL('/player/', `http://127.0.0.1:${config.port}`);
+  const playerPort = config.role === 'all' ? 43127 : config.port;
+  const url = new URL('/player/', `http://127.0.0.1:${playerPort}`);
   url.searchParams.set('code', device.pairing_code);
   url.searchParams.set('reconnect', '1');
   return url.toString();

@@ -119,7 +119,9 @@ let lastError = null;
 while (Date.now() < deadline) {
   try {
     target = await getTarget();
-    state = await evaluate(target, '({ playerReady: Boolean(window.__signagePlayer), ...(window.__signagePlayer?.getState?.() || {}), visibility: document.visibilityState })');
+    state = await evaluate(target, `({ playerReady: Boolean(window.__signagePlayer), ...(window.__signagePlayer?.getState?.() || {}), visibility: document.visibilityState,
+      pairingError: document.querySelector('#pair-error')?.textContent?.slice(0, 300) || null,
+      hasPairingCode: new URL(location.href).searchParams.has('code') })`);
     lastError = null;
     if (matches(state)) break;
   } catch (error) {

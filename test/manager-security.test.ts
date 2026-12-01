@@ -59,6 +59,24 @@ test('Manager network modes require TLS certificate and key paths that can be lo
   }
 });
 
+test('combined Manager and Player supports LAN only with a configured TLS identity', () => {
+  withEnv({
+    GUGAK_ROLE: 'all',
+    GUGAK_MODE: 'lan',
+    GUGAK_TLS_CERT_FILE: 'combined-cert.pem',
+    GUGAK_TLS_KEY_FILE: 'combined-key.pem',
+  }, () => {
+    const config = loadConfig({ databaseWasPresentAtStartup: false });
+    assert.equal(config.role, 'all');
+    assert.equal(config.mode, 'lan');
+    assert.equal(config.tlsCertFile, path.resolve('combined-cert.pem'));
+    assert.equal(config.tlsKeyFile, path.resolve('combined-key.pem'));
+  });
+  withEnv({ GUGAK_ROLE: 'all', GUGAK_MODE: 'lan' }, () => {
+    assert.throws(() => loadConfig(), /TLS|HTTPS|certificate/i);
+  });
+});
+
 test('TLS options fail closed when a configured certificate path is missing', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gugak-tls-missing-'));
   try {
@@ -78,7 +96,6 @@ test('bootstrap rejects invalid role/mode combinations and remote HTTP Manager b
   const invalid: Array<Record<string, string>> = [
     { GUGAK_ROLE: 'unknown' },
     { GUGAK_MODE: 'remote' },
-    { GUGAK_ROLE: 'all', GUGAK_MODE: 'lan' },
     { GUGAK_ROLE: 'all', GUGAK_MODE: 'central' },
     { GUGAK_ROLE: 'manager', GUGAK_MODE: 'lan' },
   ];

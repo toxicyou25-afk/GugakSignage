@@ -119,7 +119,7 @@ function baseChildEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
-test('Manager HTTPS serves TLS and Player Host trusts only the configured test CA', {
+for (const managerRole of ['manager', 'all'] as const) test(`${managerRole} LAN Manager serves HTTPS and Player Host trusts only the configured test CA`, {
   timeout: 30_000,
   skip: process.platform !== 'win32',
 }, async (t) => {
@@ -147,7 +147,7 @@ test('Manager HTTPS serves TLS and Player Host trusts only the configured test C
   const managerData = path.join(tempRoot, 'manager-data');
   const managerEnvironment = {
     ...baseChildEnvironment(),
-    GUGAK_ROLE: 'manager',
+    GUGAK_ROLE: managerRole,
     GUGAK_MODE: 'lan',
     HOST: '127.0.0.1',
     PORT: String(managerPort),

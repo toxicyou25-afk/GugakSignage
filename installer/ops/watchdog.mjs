@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import fs from 'node:fs';
+import { createPrivateKey, X509Certificate } from 'node:crypto';
 import https from 'node:https';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
 import { execFile, spawn } from 'node:child_process';
@@ -15,7 +17,8 @@ import {
 import { classifyPlayerState } from './watchdog-health.mjs';
 import { openAdminOnStartup } from './admin-startup.mjs';
 import { verifyAdoptedPlayerStillOwned, verifyPlayerProcessIdentity } from './player-adoption.mjs';
-import { createServerChildEnvironment, managerHealthCaCertificates, resolveWatchdogHealthTarget, resolveWatchdogRole } from './watchdog-role.mjs';
+import { createServerChildEnvironment, managerHealthCaCertificates, resolveWatchdogHealthTarget, resolveWatchdogRole, shouldAutoStartPlayerBrowser, verifyRuntimeManagerProcessIdentity } from './watchdog-role.mjs';
+import { retirePreviousManagerProcess } from './watchdog-runtime-manager.mjs';
 import {
   clearPlayerCommand,
   desiredAfterBrowserExit,
@@ -29,13 +32,35 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+function checkedPort(value, fallback, label) {
+  const port = Number(value ?? fallback);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`${label} must be a valid TCP port.`);
+  return port;
+}
+
 const installDir = path.resolve(import.meta.dirname, '..');
 const configPath = path.join(installDir, 'install.json');
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
+const runtimeSettingsEnabled = config.runtimeSettingsVersion === 1;
+const managerPort = checkedPort(config.port, 3000, 'Manager port');
+const playerHostPort = checkedPort(config.playerHostPort, 43127, 'Player Host port');
+const localSettingsPort = checkedPort(config.localSettingsPort, 43128, 'Local settings port');
+if (runtimeSettingsEnabled && new Set([managerPort, playerHostPort, localSettingsPort]).size !== 3) {
+  throw new Error('Manager, Player Host, and local settings ports must be distinct.');
+}
+const runtimePreferencesFile = path.join(config.dataDir, 'control', 'runtime-preferences.json');
+const runtimeTransitionMarker = runtimePreferencesFile + '.transition-pending';
 const roleConfig = resolveWatchdogRole(config);
 const { role, serverEntry, healthService, healthPort, playerUrl: configuredPlayerUrl, playerAutoStart, managerUrl, managerCaFile } = roleConfig;
 const configuredWatchdog = config.watchdog || {};
-const healthTarget = resolveWatchdogHealthTarget(config, roleConfig);
+// The LAN Manager health endpoint requires a local TLS identity and base URL. A
+// remote Player-only installation keeps the integrated role without either, so
+// resolve the local Manager target only when a local Manager health check runs.
+let localManagerHealthTargetCache = null;
+function resolveLocalManagerHealthTarget() {
+  if (!localManagerHealthTargetCache) localManagerHealthTargetCache = resolveWatchdogHealthTarget(config, roleConfig);
+  return localManagerHealthTargetCache;
+}
 const watchdogConfig = {
   healthIntervalMs: 5000,
   browserCheckIntervalMs: 15000,
@@ -64,6 +89,8 @@ const watchdogStartedAt = new Date(Date.now() - (process.uptime() * 1000)).toISO
 const logPath = path.join(logDir, 'watchdog.log');
 const serverStdoutPath = path.join(logDir, 'server.stdout.log');
 const serverStderrPath = path.join(logDir, 'server.stderr.log');
+const playerHostStdoutPath = path.join(logDir, 'player-host.stdout.log');
+const playerHostStderrPath = path.join(logDir, 'player-host.stderr.log');
 const logSizes = new Map();
 
 function rotateLog(filePath) {
@@ -117,6 +144,8 @@ function appendRotating(filePath, data) {
 rotateLog(logPath);
 rotateLog(serverStdoutPath);
 rotateLog(serverStderrPath);
+rotateLog(playerHostStdoutPath);
+rotateLog(playerHostStderrPath);
 
 function writeLog(level, message, details) {
   const suffix = details === undefined ? '' : ' ' + JSON.stringify(details);
@@ -148,7 +177,8 @@ fs.writeFileSync(lockPath, String(process.pid), 'utf8');
 const stopRequestPath = path.join(controlDir, 'stop.request');
 const statePath = path.join(logDir, 'watchdog-state.json');
 const persistedPlayerState = readPlayerState(config.dataDir);
-const hasPersistedPlayerHostState = persistedPlayerState.playerUrl === 'http://127.0.0.1:43127/player/';
+const hasPersistedPlayerHostState = persistedPlayerState.playerUrl === `http://127.0.0.1:${playerHostPort}/player/` ||
+  (runtimeSettingsEnabled && persistedPlayerState.playerUrl === configuredPlayerUrl);
 let previousState = null;
 try {
   previousState = JSON.parse(fs.readFileSync(statePath, 'utf8').replace(/^\uFEFF/, ''));
@@ -158,6 +188,19 @@ try {
 
 let server = null;
 let browser = null;
+let playerHostPid = null;
+let runtimePreferences = null;
+let runtimeLegacyPreferences = null;
+let runtimeTransitionTarget = null;
+/** True while a settings transition or reconciliation owns the runtime state. */
+let runtimeTransitionBusy = false;
+let runtimeSupervisor = null;
+let runtimeTransition = null;
+let runtimeModules = null;
+let runtimeAppConfig = null;
+let runtimeTlsFiles = null;
+let localSettingsServer = null;
+let localSettingsDb = null;
 let serverStartedAt = 0;
 let browserStartedAt = 0;
 let serverHealthySince = 0;
@@ -181,12 +224,16 @@ let lastBrowserState = null;
 let lastBrowserStateKind = null;
 let lastBrowserResponsive = null;
 let previousServerChecked = false;
+let previousManagerRetirement = null;
+let managerRetirementUncertain = false;
 const adminStartupState = { attempted: false };
 const playerStartupState = { attempted: false };
 let playerDesired = persistedPlayerState.desired === 'running' ? 'running' : 'stopped';
-const persistedAssignment = role === 'player-host' ? readScreenTargetAssignment(config.dataDir) : null;
+const persistedAssignment = role === 'player-host' || runtimeSettingsEnabled ? readScreenTargetAssignment(config.dataDir) : null;
 let playerDeviceId = persistedAssignment?.deviceId || persistedPlayerState.deviceId;
-let playerUrl = role === 'player-host' ? configuredPlayerUrl : (persistedPlayerState.playerUrl || configuredPlayerUrl);
+let playerUrl = runtimeSettingsEnabled
+  ? normalizeRuntimePlayerUrl(persistedPlayerState.playerUrl || configuredPlayerUrl)
+  : role === 'player-host' ? configuredPlayerUrl : (persistedPlayerState.playerUrl || configuredPlayerUrl);
 let playerScreenTargets = persistedAssignment?.screenTargets ||
   (role !== 'player-host' && hasPersistedPlayerHostState ? [] : persistedPlayerState.screenTargets) || [];
 let playerWindowSetupPending = playerScreenTargets.length > 0;
@@ -206,6 +253,9 @@ function writeState() {
     browserPid: browser?.pid ?? null,
     serverState: server ? 'running' : 'stopped',
     browserState: browser ? 'running' : 'stopped',
+    playerHostPid,
+    localSettingsPort: runtimeSettingsEnabled ? localSettingsPort : null,
+    runtimePreferences: runtimePreferences ? { ...runtimePreferences } : null,
     serverStartedAt: serverStartedAt ? new Date(serverStartedAt).toISOString() : null,
     browserStartedAt: browserStartedAt ? new Date(browserStartedAt).toISOString() : null,
     lastServerHealthyAt,
@@ -226,6 +276,8 @@ function writeState() {
     haltedReason,
     haltedComponent,
     stoppedReason,
+    managerRetirementUncertain,
+    previousManagerRetirement,
     updatedAt: new Date().toISOString(),
   };
   const temporary = statePath + '.tmp';
@@ -261,6 +313,89 @@ function writePlayerState() {
   } catch (error) {
     writeLog('WARN', 'player state write failed', { message: error.message });
   }
+}
+
+function normalizeRuntimePlayerUrl(value) {
+  const fallback = `http://127.0.0.1:${playerHostPort}/player/`;
+  try {
+    const url = new URL(String(value || fallback));
+    const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]' || url.hostname === '::1';
+    if (!loopback || url.pathname !== '/player/' || url.username || url.password) return fallback;
+    url.protocol = 'http:';
+    url.hostname = '127.0.0.1';
+    url.port = String(playerHostPort);
+    return url.toString();
+  } catch { return fallback; }
+}
+
+function runtimeManagerBaseUrl() {
+  return String(config.managerBaseUrl || process.env.GUGAK_MANAGER_BASE_URL || '').trim();
+}
+
+function runtimeRemoteManagerUrl() {
+  return String(config.managerUrl || process.env.GUGAK_MANAGER_URL || runtimeManagerBaseUrl()).trim();
+}
+
+function runtimeManagerHealthTarget(network) {
+  const managerConfig = {
+    ...config,
+    role: 'manager',
+    mode: network === 'integrated-lan' ? 'lan' : 'standalone',
+    port: managerPort,
+    managerBaseUrl: runtimeManagerBaseUrl(),
+    tlsCertFile: runtimeTlsFiles?.caFile || runtimeTlsFiles?.certificateFile,
+  };
+  return resolveWatchdogHealthTarget(managerConfig, resolveWatchdogRole(managerConfig));
+}
+
+function verifyRuntimeManagerTls(configuration) {
+  if (!runtimeTlsFiles?.certificateFile || !runtimeTlsFiles.privateKeyFile || !runtimeTlsFiles.caFile ||
+      path.resolve(configuration.identity) !== path.resolve(runtimeTlsFiles.certificateFile) ||
+      path.resolve(configuration.trust) !== path.resolve(runtimeTlsFiles.caFile)) return false;
+  try {
+    const certificatePem = fs.readFileSync(runtimeTlsFiles.certificateFile, 'utf8');
+    const privateKeyPem = fs.readFileSync(runtimeTlsFiles.privateKeyFile, 'utf8');
+    const caPem = fs.readFileSync(runtimeTlsFiles.caFile, 'utf8');
+    const certificate = new X509Certificate(certificatePem);
+    const privateKey = createPrivateKey(privateKeyPem);
+    if (!certificate.checkPrivateKey(privateKey)) return false;
+    const managerUrl = new URL(runtimeManagerBaseUrl());
+    if (managerUrl.protocol !== 'https:') return false;
+    const hostMatches = isIP(managerUrl.hostname)
+      ? Boolean(certificate.checkIP(managerUrl.hostname))
+      : Boolean(certificate.checkHost(managerUrl.hostname));
+    if (!hostMatches) return false;
+    tls.createSecureContext({ cert: certificatePem, key: privateKeyPem, ca: caPem });
+    return true;
+  } catch { return false; }
+}
+
+async function fetchHealthTarget(target, service) {
+  const data = target.caFile
+    ? await new Promise((resolve, reject) => {
+      const request = https.get(target.url, {
+        ca: managerHealthCaCertificates(tls, fs.readFileSync(target.caFile, 'utf8')),
+        servername: target.servername,
+        timeout: 2500,
+      }, (response) => {
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk) => { body += chunk; });
+        response.on('end', () => {
+          if (response.statusCode < 200 || response.statusCode >= 300) return reject(new Error('HTTP ' + response.statusCode));
+          try { resolve(JSON.parse(body)); } catch (error) { reject(error); }
+        });
+      });
+      request.on('timeout', () => request.destroy(new Error('Health probe timeout')));
+      request.on('error', reject);
+    })
+    : await (async () => {
+      const response = await fetch(target.url, { signal: AbortSignal.timeout(2500) });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    })();
+  if (!data.ok || data.service !== service) throw new Error('unexpected health payload');
+  return data;
 }
 
 function delayForFailures(count, initial, maximum) {
@@ -508,7 +643,8 @@ async function ensurePlayerWindows(existingTargets) {
 }
 
 function refreshPersistedScreenTargets() {
-  if (role !== 'player-host') return;
+  if (role !== 'player-host' && !runtimeSettingsEnabled) return;
+  if (runtimeSettingsEnabled && !runtimePreferences?.playerEnabled) return;
   const assignment = readScreenTargetAssignment(config.dataDir);
   if (!assignment) return;
   const next = JSON.stringify(assignment.screenTargets);
@@ -540,10 +676,17 @@ function resetPlayerAdoption(reason) {
 }
 
 async function adoptPersistedPlayerOnStartup() {
+  if (runtimeSettingsEnabled && !runtimePreferences?.playerEnabled) {
+    playerDesired = 'stopped';
+    writePlayerState();
+    return;
+  }
   if (playerDesired !== 'running') return;
   const pid = Number(persistedPlayerState.pid);
   const startedAt = persistedPlayerState.startedAt;
-  const expectedPlayerUrl = persistedPlayerState.playerUrl || config.playerUrl;
+  const expectedPlayerUrl = runtimeSettingsEnabled
+    ? normalizeRuntimePlayerUrl(persistedPlayerState.playerUrl || configuredPlayerUrl)
+    : persistedPlayerState.playerUrl || config.playerUrl;
   if (!processIsAlive(pid)) {
     resetPlayerAdoption('프로세스가 존재하지 않음');
     writeLog('WARN', 'persisted player PID is not alive; not starting it automatically', { pid });
@@ -617,6 +760,20 @@ function refreshCurrentServerInstance() {
 
 async function killProcessTree(child) {
   if (!child?.pid) return;
+  if (child.adopted && child.__managerIdentityExpectation) {
+    let processInfo = null;
+    try { processInfo = await readWindowsProcessInfo(Number(child.pid)); }
+    catch (error) {
+      const ownershipError = new Error(`adopted Manager identity re-check failed: ${error.message}`);
+      ownershipError.code = 'MANAGER_IDENTITY_MISMATCH';
+      throw ownershipError;
+    }
+    if (!verifyRuntimeManagerProcessIdentity(processInfo, child.__managerIdentityExpectation)) {
+      const ownershipError = new Error('adopted Manager identity mismatch; refusing to stop an unverified process');
+      ownershipError.code = 'MANAGER_IDENTITY_MISMATCH';
+      throw ownershipError;
+    }
+  }
   if (child.adopted && child.__identityExpectation) {
     let processInfo = null;
     try {
@@ -684,7 +841,12 @@ async function haltWatchdog(component, reason) {
   if (currentServer) currentServer.__watchdogIntentionalStop = true;
   if (currentBrowser) currentBrowser.__watchdogIntentionalStop = true;
   try {
-    await Promise.all([killProcessTree(currentServer), killProcessTree(currentBrowser)]);
+    if (runtimeSettingsEnabled && runtimeSupervisor) {
+      if (currentServer?.adopted) await stopManagedManager();
+      await Promise.all([runtimeSupervisor.shutdown(), killProcessTree(currentBrowser)]);
+    } else {
+      await Promise.all([killProcessTree(currentServer), killProcessTree(currentBrowser)]);
+    }
   } catch (error) {
     writeLog('ERROR', 'child cleanup failed while halting', { message: error.message });
   }
@@ -700,7 +862,7 @@ async function haltWatchdog(component, reason) {
 }
 
 function scheduleServerRestart(reason) {
-  if (shuttingDown || serverRestartTimer || halted) return;
+  if (shuttingDown || serverRestartTimer || halted || (runtimeSettingsEnabled && !runtimePreferences?.managerEnabled)) return;
   serverFailures += 1;
   if (serverFailures >= watchdogConfig.maxConsecutiveFailures) {
     void haltWatchdog('server', '연속 실패 한도 도달: ' + reason);
@@ -716,7 +878,8 @@ function scheduleServerRestart(reason) {
 }
 
 function scheduleBrowserRestart(reason) {
-  if (shuttingDown || browserRestartTimer || halted || playerDesired !== 'running') return;
+  if (shuttingDown || browserRestartTimer || halted || playerDesired !== 'running' ||
+      (runtimeSettingsEnabled && !runtimePreferences?.playerEnabled)) return;
   browserFailures += 1;
   if (browserFailures >= watchdogConfig.maxConsecutiveFailures) {
     void haltWatchdog('browser', '연속 실패 한도 도달: ' + reason);
@@ -731,14 +894,114 @@ function scheduleBrowserRestart(reason) {
   }, delayMs);
 }
 
+/**
+ * Manager must never be adopted while the effective preference disables it. The
+ * transition target wins so a disabling transition is judged by its destination.
+ */
+function managerPreferenceDisabled() {
+  if (!runtimeSettingsEnabled) return false;
+  const effective = runtimeTransitionTarget || runtimePreferences;
+  return effective?.managerEnabled === false;
+}
+
+function previousManagerPid() {
+  const pid = Number(previousState?.serverPid || 0);
+  return Number.isInteger(pid) && pid > 0 ? pid : 0;
+}
+
+/** A Player must never start while a disabled Manager's shutdown is unconfirmed. */
+function playerStartBlockedByManagerUncertainty() {
+  return managerRetirementUncertain && managerPreferenceDisabled();
+}
+
+/**
+ * A previous watchdog run can leave an owned Manager running while the saved
+ * preference now disables Manager. Retirement stops that process without ever
+ * adopting it as the active runtime. When termination cannot be confirmed the
+ * error propagates so callers fail closed instead of starting a Player-only
+ * runtime beside a live Manager.
+ */
+async function retirePreviousManagerForDisabledPreference(reason) {
+  if (!managerPreferenceDisabled()) return false;
+  previousServerChecked = true;
+  if (previousManagerRetirement) return previousManagerRetirement.outcome === 'terminated';
+  const previousPid = previousManagerPid();
+  if (server && server.pid === previousPid) return false;
+  try {
+    const result = await retirePreviousManagerProcess({
+      previousPid,
+      expected: {
+        nodePath: path.resolve(config.nodePath || process.execPath),
+        nodePaths: [
+          path.resolve(process.execPath),
+          ...(config.nodePath ? [path.resolve(config.nodePath)] : []),
+        ],
+        serverPath: path.join(installDir, 'dist', 'server.js'),
+      },
+      isAlive: processIsAlive,
+      readProcessInfo: readWindowsProcessInfo,
+      stopProcess: (child) => killProcessTree(child),
+    });
+    previousManagerRetirement = result;
+    managerRetirementUncertain = false;
+    if (result.outcome === 'terminated') {
+      writeLog('WARN', 'previously owned Manager stopped because the saved preference disables Manager', { pid: result.pid, reason });
+    } else if (result.outcome === 'replaced') {
+      writeLog('WARN', 'recorded Manager PID now belongs to another process; no owned Manager is running', { pid: result.pid, reason });
+    }
+    writeState();
+    return result.outcome === 'terminated';
+  } catch (error) {
+    managerRetirementUncertain = true;
+    writeLog('ERROR', 'previously owned Manager could not be proven stopped while Manager is disabled', {
+      pid: previousPid, reason, message: error.message, code: error.code,
+    });
+    writeState();
+    throw error;
+  }
+}
+
 async function adoptPreviousServer() {
   if (previousServerChecked) return false;
+  if (managerPreferenceDisabled()) {
+    // Never adopt a Manager the saved preference disables; retirement owns it.
+    if (processIsAlive(previousManagerPid())) {
+      writeLog('WARN', 'previous Manager process was not adopted because the saved preference disables Manager', { pid: previousManagerPid() });
+    }
+    return false;
+  }
   previousServerChecked = true;
   const previousPid = Number(previousState?.serverPid || 0);
   if (!processIsAlive(previousPid)) return false;
   try {
-    await checkServerHealth();
-    server = { pid: previousPid, adopted: true };
+    let managerIdentityExpectation;
+    let adoptedNetwork = 'loopback';
+    if (runtimeSettingsEnabled) {
+      const processInfo = await readWindowsProcessInfo(previousPid);
+      const expectedNodePath = path.resolve(config.nodePath || process.execPath);
+      const expectedServerPath = path.join(installDir, 'dist', 'server.js');
+      if (!verifyRuntimeManagerProcessIdentity(processInfo, { nodePath: expectedNodePath, serverPath: expectedServerPath })) {
+        writeLog('WARN', 'previous Manager process was not adopted because ownership could not be verified', { pid: previousPid });
+        return false;
+      }
+      managerIdentityExpectation = { nodePath: expectedNodePath, serverPath: expectedServerPath };
+      const preferredNetwork = runtimePreferences?.lanEnabled ? 'integrated-lan' : 'loopback';
+      const networks = [preferredNetwork, preferredNetwork === 'loopback' ? 'integrated-lan' : 'loopback'];
+      let healthy = false;
+      for (const network of networks) {
+        try {
+          await checkRuntimeServiceHealth('manager', { network });
+          adoptedNetwork = network;
+          healthy = true;
+          break;
+        } catch { /* Check the other supported binding without stopping either process. */ }
+      }
+      if (!healthy) return false;
+    } else {
+      await checkServerHealth();
+    }
+    server = { pid: previousPid, adopted: true, __runtimeNetwork: adoptedNetwork,
+      ...(managerIdentityExpectation ? { __managerIdentityExpectation: managerIdentityExpectation } : {}) };
     serverStartedAt = Date.parse(previousState?.serverStartedAt || '') || Date.now();
     serverHealthySince = Date.now();
     serverHealthMisses = 0;
@@ -750,7 +1013,43 @@ async function adoptPreviousServer() {
   }
 }
 
+/**
+ * A Player Host spawned by a previous watchdog can survive a crash and keep its
+ * listening port. The new supervisor has no handle for it, so recover ownership
+ * before spawning a replacement or reporting Player disabled.
+ */
+async function releaseSurvivingPlayerHost() {
+  const previousPid = Number(previousState?.playerHostPid || 0);
+  if (!previousPid || previousPid === process.pid || !processIsAlive(previousPid)) return false;
+  try {
+    const processInfo = await readWindowsProcessInfo(previousPid);
+    const expectedNodePath = path.resolve(config.nodePath || process.execPath);
+    const expectedScriptPath = path.join(installDir, 'dist', 'player-host-main.js');
+    if (!verifyRuntimeManagerProcessIdentity(processInfo, { nodePath: expectedNodePath, serverPath: expectedScriptPath })) {
+      writeLog('WARN', 'surviving Player Host was not adopted because ownership could not be verified', { pid: previousPid });
+      return false;
+    }
+    await killProcessTree({ pid: previousPid });
+    writeLog('INFO', 'stopped the Player Host that survived the previous watchdog', { pid: previousPid });
+    return true;
+  } catch (error) {
+    writeLog('WARN', 'surviving Player Host cleanup failed', { pid: previousPid, message: error.message });
+    return false;
+  }
+}
+
 async function startServer(reason) {
+  if (runtimeSettingsEnabled) {
+    if (!runtimePreferences?.managerEnabled || shuttingDown || server || halted) return;
+    try {
+      await startManagedManager(runtimePreferences.lanEnabled ? 'integrated-lan' : 'loopback', reason);
+    } catch (error) {
+      writeLog('ERROR', 'Manager runtime start failed', { message: error.message, reason });
+      server = null;
+      scheduleServerRestart('start-exception');
+    }
+    return;
+  }
   if (shuttingDown || server || serverActionBusy || halted) return;
   serverActionBusy = true;
   currentServerInstanceId = null;
@@ -803,6 +1102,17 @@ async function startServer(reason) {
 
 async function replaceServer(reason) {
   if (!server || serverActionBusy || shuttingDown) return;
+  if (runtimeSettingsEnabled) {
+    writeLog('WARN', 'Manager health check failed; replacing owned runtime', { pid: server?.pid, reason });
+    try {
+      await stopManagedManager();
+      scheduleServerRestart(reason);
+    } catch (error) {
+      writeLog('ERROR', 'Manager runtime stop failed', { message: error.message });
+      await haltWatchdog('server', '프로세스 종료 실패');
+    }
+    return;
+  }
   serverActionBusy = true;
   const child = server;
   child.__watchdogIntentionalStop = true;
@@ -825,7 +1135,8 @@ async function replaceServer(reason) {
 }
 
 async function startBrowser(reason) {
-  if (shuttingDown || browser || browserActionBusy || halted) return;
+  if (shuttingDown || browser || browserActionBusy || halted ||
+      (runtimeSettingsEnabled && !runtimePreferences?.playerEnabled)) return;
   browserActionBusy = true;
   clearTimer(browserRestartTimer);
   browserRestartTimer = null;
@@ -961,6 +1272,7 @@ async function stopBrowser(reason, markStopped = true) {
 
 async function handlePlayerCommand() {
   if (playerCommandBusy || browserActionBusy || shuttingDown) return;
+  if (runtimeSettingsEnabled && !runtimePreferences?.playerEnabled) return;
   const command = readPlayerCommand(config.dataDir);
   if (!command) return;
   const serverInstanceId = refreshCurrentServerInstance();
@@ -1065,30 +1377,402 @@ async function replaceBrowser(reason) {
 }
 
 async function checkServerHealth() {
-  const data = healthTarget.caFile
-    ? await new Promise((resolve, reject) => {
-      const request = https.get(healthTarget.url, {
-        ca: managerHealthCaCertificates(tls, fs.readFileSync(healthTarget.caFile, 'utf8')),
-        servername: healthTarget.servername,
-        timeout: 2500,
-      }, (response) => {
-        let body = '';
-        response.setEncoding('utf8');
-        response.on('data', (chunk) => { body += chunk; });
-        response.on('end', () => {
-          if (response.statusCode < 200 || response.statusCode >= 300) return reject(new Error('HTTP ' + response.statusCode));
-          try { resolve(JSON.parse(body)); } catch (error) { reject(error); }
+  return fetchHealthTarget(resolveLocalManagerHealthTarget(), healthService);
+}
+
+function isLoopbackHostname(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/gu, '');
+  return host === 'localhost' || host === '::1' || /^127(?:\.\d{1,3}){3}$/u.test(host);
+}
+
+function runtimeChildPlan(role, requestedNetwork, target = runtimeTransitionTarget || runtimePreferences) {
+  if (!target) throw new Error('Runtime preferences are not loaded');
+  const network = requestedNetwork === 'integrated-lan' ? 'integrated-lan' : 'loopback';
+  const localManagerUrl = `http://127.0.0.1:${managerPort}`;
+  let playerManagerUrl = localManagerUrl;
+  let actualNetwork = network;
+  if (role === 'player') {
+    if (target.managerEnabled) {
+      playerManagerUrl = network === 'integrated-lan' ? runtimeManagerBaseUrl() : localManagerUrl;
+    } else if (target.lanEnabled) {
+      playerManagerUrl = runtimeRemoteManagerUrl();
+    } else {
+      // Keep the local Player Host available for cached playback without making LAN requests.
+      playerManagerUrl = 'http://127.0.0.1:1';
+    }
+    if (!playerManagerUrl) playerManagerUrl = 'http://127.0.0.1:1';
+    let parsed;
+    try { parsed = new URL(playerManagerUrl); } catch { throw new Error('Player Manager connection URL is invalid'); }
+    if (parsed.protocol === 'https:') actualNetwork = 'integrated-lan';
+    else if (parsed.protocol === 'http:' && isLoopbackHostname(parsed.hostname)) actualNetwork = 'loopback';
+    else throw new Error('Remote Player Manager connections must use HTTPS');
+  }
+  const managerMode = network === 'integrated-lan' ? 'lan' : 'standalone';
+  const processTls = runtimeTlsFiles ? {
+    ...(runtimeTlsFiles.certificateFile ? { certificateFile: runtimeTlsFiles.certificateFile } : {}),
+    ...(runtimeTlsFiles.privateKeyFile ? { privateKeyFile: runtimeTlsFiles.privateKeyFile } : {}),
+    ...(role === 'player' && !target.managerEnabled && target.lanEnabled && config.managerCaFile
+      ? { caFile: path.resolve(config.managerCaFile) }
+      : runtimeTlsFiles.caFile ? { caFile: runtimeTlsFiles.caFile } : {}),
+  } : undefined;
+  const spawner = new runtimeModules.RuntimeProcessSpawner({
+    installRoot: installDir,
+    envFile: config.envFile || path.join(config.dataDir, '.env'),
+    managerRole: 'all',
+    managerMode,
+    managerPort,
+    playerManagerUrl,
+    playerHostPort,
+    ...(runtimeAppConfig?.dataDir ? { dataDir: runtimeAppConfig.dataDir } : { dataDir: config.dataDir }),
+    ...(processTls ? { tls: processTls } : {}),
+    onOutput: (outputRole, stream, chunk) => {
+      const target = outputRole === 'manager'
+        ? (stream === 'stdout' ? serverStdoutPath : serverStderrPath)
+        : (stream === 'stdout' ? playerHostStdoutPath : playerHostStderrPath);
+      try { appendRotating(target, chunk); } catch {}
+    },
+  });
+  const options = role === 'manager' && actualNetwork === 'integrated-lan'
+    ? { network: actualNetwork, tls: { identity: runtimeTlsFiles?.certificateFile || '', trust: runtimeTlsFiles?.caFile || '' } }
+    : { network: actualNetwork };
+  return { spawner, options };
+}
+
+async function checkRuntimeServiceHealth(role, options = {}) {
+  if (role === 'player') {
+    await fetchHealthTarget({ url: `http://127.0.0.1:${playerHostPort}/api/health` }, 'gugak-player-host');
+    return true;
+  }
+  const target = runtimeManagerHealthTarget(options.network || 'loopback');
+  await fetchHealthTarget(target, 'gugak-signage');
+  return true;
+}
+
+async function stopManagedManager() {
+  if (!runtimeSupervisor) return;
+  if (serverActionBusy) throw new Error('Manager transition is already running');
+  serverActionBusy = true;
+  clearTimer(serverRestartTimer);
+  serverRestartTimer = null;
+  if (!server) {
+    if (managerPreferenceDisabled()) await retirePreviousManagerForDisabledPreference('manager-stop');
+    else if (!previousServerChecked) await adoptPreviousServer();
+  }
+  const child = server;
+  try {
+    if (child?.adopted) await killProcessTree(child);
+    else await runtimeSupervisor.stop('manager');
+    server = null;
+    currentServerInstanceId = null;
+    serverStartedAt = 0;
+    serverHealthySince = 0;
+    serverHealthMisses = 0;
+    writeState();
+  } finally { serverActionBusy = false; }
+}
+
+async function startManagedManager(network, reason = 'runtime-settings') {
+  if (!runtimeSupervisor) throw new Error('Runtime supervisor is not initialized');
+  if (shuttingDown || halted) throw new Error('Watchdog is stopping');
+  if (!server && !previousServerChecked && await adoptPreviousServer()) {
+    if (server?.__runtimeNetwork === network) return;
+    await stopManagedManager();
+  }
+  if (server?.adopted) {
+    if (await checkRuntimeServiceHealth('manager', { network })) return;
+    await stopManagedManager();
+  } else if (server) {
+    const health = await runtimeSupervisor.health('manager');
+    if (health.healthy) { server = { pid: health.pid, runtimeManaged: true }; return; }
+    await runtimeSupervisor.stop('manager');
+    server = null;
+  }
+  if (serverActionBusy) throw new Error('Manager transition is already running');
+  serverActionBusy = true;
+  currentServerInstanceId = null;
+  try {
+    const { options } = runtimeChildPlan('manager', network);
+    await runtimeSupervisor.start('manager', options);
+    const health = await runtimeSupervisor.health('manager');
+    if (!health.healthy) throw new Error('Manager readiness check failed');
+    server = { pid: health.pid, runtimeManaged: true };
+    serverStartedAt = Date.now();
+    serverHealthySince = Date.now();
+    serverHealthMisses = 0;
+    lastServerHealthyAt = new Date().toISOString();
+    writeLog('INFO', 'Manager runtime started', { pid: health.pid, network, reason });
+    writeState();
+  } finally { serverActionBusy = false; }
+}
+
+async function startManagedPlayer(network) {
+  if (!runtimeSupervisor) throw new Error('Runtime supervisor is not initialized');
+  if (shuttingDown || halted) throw new Error('Watchdog is stopping');
+  if (playerStartBlockedByManagerUncertainty()) throw new Error('Manager state is uncertain; Player must not start before reconciliation succeeds');
+  const { options } = runtimeChildPlan('player', network);
+  await runtimeSupervisor.start('player', options);
+  const health = await runtimeSupervisor.health('player');
+  if (!health.healthy) throw new Error('Player Host readiness check failed');
+  playerHostPid = health.pid ?? null;
+  writeLog('INFO', 'Player Host runtime started', { pid: playerHostPid, network: options.network });
+  writeState();
+}
+
+async function stopManagedPlayer(options = {}) {
+  if (!runtimeSupervisor) return;
+  // A temporary restart keeps the operator's playback intent so the browser is
+  // resumed once the new Player Host is ready; only disabling Player stops it.
+  const keepPlayback = options.keepPlayback === true;
+  if (browser) await stopBrowser(keepPlayback ? 'runtime-settings-restart' : 'player-role-disabled', !keepPlayback);
+  await runtimeSupervisor.stop('player');
+  playerHostPid = null;
+  writeState();
+}
+
+function autoStartPlayerBrowserForPreferences(preferences, reason) {
+  if (playerStartBlockedByManagerUncertainty()) return false;
+  if (!shouldAutoStartPlayerBrowser(config.playerAutoStart, preferences)) return false;
+  if (shuttingDown || browser || browserActionBusy || playerDesired === 'running') return false;
+  playerStartupState.attempted = true;
+  playerDesired = 'running';
+  playerDeviceId = null;
+  playerUrl = configuredPlayerUrl;
+  playerScreenTargets = [];
+  playerWindowSetupPending = false;
+  playerWindowConfiguredTargets = null;
+  lastScreenWindowCheckAt = 0;
+  playerLastError = null;
+  writeLog('INFO', 'Player-only runtime auto-starts its local Player page', { playerUrl, reason });
+  writeState();
+  writePlayerState();
+  void startBrowser(reason);
+  return true;
+}
+
+async function runRuntimeAutostartAction(action) {
+  if (process.platform !== 'win32') throw new Error('Windows automatic startup is unavailable on this platform');
+  const script = path.join(installDir, 'ops', 'runtime-autostart.ps1');
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const { stdout } = await execFileAsync(powershell, [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+    '-Action', action, '-InstallDir', installDir,
+  ], { windowsHide: true, timeout: 20000, maxBuffer: 1024 * 1024 });
+  return JSON.parse(String(stdout || '').replace(/^\\uFEFF/u, '').trim());
+}
+
+async function executeRuntimeAutostart(enabled) {
+  const current = await runRuntimeAutostartAction('status');
+  if (current.applied !== true || typeof current.effectiveEnabled !== 'boolean') {
+    throw new Error('Windows automatic startup status could not be verified');
+  }
+  if (current.effectiveEnabled === enabled) return;
+  const result = await runRuntimeAutostartAction(enabled ? 'enable' : 'disable');
+  if (result.applied !== true || result.effectiveEnabled !== enabled) {
+    throw new Error('Windows automatic startup did not reach the requested state');
+  }
+}
+
+async function reconcileRuntimeToSaved() {
+  if (!runtimeModules?.readRuntimePreferences || !runtimeSupervisor || !runtimeTransition || !runtimeLegacyPreferences) {
+    throw new Error('Runtime reconciliation is not initialized');
+  }
+  // Hold background supervision while reconciliation replaces the running set.
+  runtimeTransitionBusy = true;
+  try {
+    return await reconcileSavedPreferencesToRuntime();
+  } finally {
+    runtimeTransitionBusy = false;
+  }
+}
+
+async function reconcileSavedPreferencesToRuntime() {
+  const saved = runtimeModules.readRuntimePreferences(runtimePreferencesFile, runtimeLegacyPreferences);
+  const shouldResumePlayer = playerDesired === 'running';
+  const previousPlayerUrl = playerUrl;
+  runtimePreferences = saved;
+  runtimeTransitionTarget = saved;
+  await stopManagedPlayer();
+  await stopManagedManager();
+  if (saved.managerEnabled) await startManagedManager(saved.lanEnabled ? 'integrated-lan' : 'loopback', 'reconcile');
+  if (saved.playerEnabled) await startManagedPlayer(saved.lanEnabled ? 'integrated-lan' : 'loopback');
+  await executeRuntimeAutostart(saved.autoStartEnabled);
+  const manager = await runtimeSupervisor.health('manager');
+  const player = await runtimeSupervisor.health('player');
+  if (saved.managerEnabled ? !manager.healthy : manager.state !== 'stopped') throw new Error('Manager state could not be reconciled');
+  if (saved.playerEnabled ? !player.healthy : player.state !== 'stopped') throw new Error('Player Host state could not be reconciled');
+  runtimeTransition.reconcile(saved);
+  runtimePreferences = saved;
+  managerRetirementUncertain = false;
+  if (shouldResumePlayer && saved.playerEnabled) {
+    playerDesired = 'running';
+    playerUrl = normalizeRuntimePlayerUrl(previousPlayerUrl);
+    void startBrowser('runtime-settings-reconcile');
+  }
+  writeState();
+  writePlayerState();
+  return saved;
+}
+
+async function initializeRuntimeSettings() {
+  const envFile = path.resolve(config.envFile || path.join(config.dataDir, '.env'));
+  for (const key of [
+    'GUGAK_ROLE', 'GUGAK_MODE', 'HOST', 'PORT', 'DATA_DIR', 'DB_PATH', 'UPLOAD_DIR', 'ADMIN_PASSWORD',
+    'SESSION_SECRET', 'SEED_SAMPLES', 'GUGAK_TLS_CERT_FILE', 'GUGAK_TLS_KEY_FILE', 'GUGAK_TLS_CA_FILE',
+    'GUGAK_MANAGER_BASE_URL', 'GUGAK_MANAGER_URL', 'NODE_EXTRA_CA_CERTS',
+  ]) delete process.env[key];
+  process.env.GUGAK_ENV_FILE = envFile;
+  process.env.GUGAK_ROLE = config.role === 'manager' ? 'manager' : 'all';
+  process.env.GUGAK_MODE = 'standalone';
+  process.env.DATA_DIR = path.resolve(config.dataDir);
+  process.env.PORT = String(managerPort);
+  const importDist = (name) => import(pathToFileURL(path.join(installDir, 'dist', name)).href);
+  const [envModule, configModule, bootstrapModule, preferenceModule, transitionModule, supervisorModule,
+    processModule, settingsModule] = await Promise.all([
+    importDist('env.js'), importDist('config.js'), importDist('runtime-bootstrap.js'),
+    importDist('runtime-preferences.js'), importDist('runtime-transition.js'), importDist('runtime-supervisor.js'),
+    importDist('runtime-process.js'), importDist('local-settings-app.js'),
+  ]);
+  runtimeModules = { ...preferenceModule, ...transitionModule, ...supervisorModule, ...processModule };
+  envModule.loadLocalEnv(envFile);
+  process.env.GUGAK_ROLE = config.role === 'manager' ? 'manager' : 'all';
+  process.env.GUGAK_MODE = 'standalone';
+  // The saved .env keeps the Manager's LAN binding (HOST=0.0.0.0). This process only
+  // hosts the loopback settings service, so force its own loopback listener address
+  // instead of inheriting a LAN binding that standalone mode rejects.
+  process.env.HOST = '127.0.0.1';
+  process.env.DATA_DIR = path.resolve(config.dataDir);
+  process.env.PORT = String(managerPort);
+  runtimeAppConfig = configModule.loadConfig({ rootDir: installDir, dataDir: path.resolve(config.dataDir) });
+  runtimeTlsFiles = {
+    ...(runtimeAppConfig.tlsCertFile ? { certificateFile: runtimeAppConfig.tlsCertFile } : {}),
+    ...(runtimeAppConfig.tlsKeyFile ? { privateKeyFile: runtimeAppConfig.tlsKeyFile } : {}),
+    ...((process.env.GUGAK_TLS_CA_FILE || config.managerCaFile || runtimeAppConfig.tlsCertFile)
+      ? { caFile: path.resolve(process.env.GUGAK_TLS_CA_FILE || config.managerCaFile || runtimeAppConfig.tlsCertFile) } : {}),
+  };
+  localSettingsDb = bootstrapModule.initializeSettingsDatabase(runtimeAppConfig);
+  const legacy = preferenceModule.legacyRuntimePreferences({
+    role: config.role,
+    mode: config.mode,
+    autoStartRegistered: typeof config.autoStartRegistered === 'boolean' ? config.autoStartRegistered : false,
+    ...(typeof config.autoStartEnabled === 'boolean' ? { autoStartEnabled: config.autoStartEnabled } : {}),
+  });
+  runtimeLegacyPreferences = legacy;
+  runtimePreferences = preferenceModule.readRuntimePreferences(runtimePreferencesFile, legacy);
+  runtimeTransitionTarget = runtimePreferences;
+
+  const capabilities = {
+    startManager: (network) => startManagedManager(network),
+    stopManager: () => stopManagedManager(),
+    startPlayer: (network) => startManagedPlayer(network),
+    // A settings transition restarts the Player Host without discarding the
+    // operator's playback intent; only disabling Player stops the browser.
+    stopPlayer: () => stopManagedPlayer({ keepPlayback: true }),
+    setOwnedAutoStart: (enabled) => executeRuntimeAutostart(enabled),
+  };
+  runtimeTransition = new transitionModule.RuntimeTransitionAdapter(capabilities);
+  runtimeTransition.reconcile(runtimePreferences);
+
+  const localSettingsOptions = {
+    db: localSettingsDb,
+    sessionSecret: runtimeAppConfig.sessionSecret,
+    preferencesFile: runtimePreferencesFile,
+    legacyPreferences: legacy,
+    adapter: {
+      async apply(from, to) {
+        const previousTarget = runtimeTransitionTarget;
+        const resumePlayback = to.playerEnabled && playerDesired === 'running';
+        runtimeTransitionTarget = to;
+        runtimeTransitionBusy = true;
+        try {
+          await runtimeTransition.apply(from, to, { tlsIdentityAvailable: await verifyRuntimeManagerTls({
+            identity: runtimeTlsFiles.certificateFile || '', trust: runtimeTlsFiles.caFile || '',
+          }) });
+        } catch (error) {
+          // A rejected transition changed nothing, so stop advertising its target:
+          // recovery must keep using the state that is actually persisted.
+          if (error && typeof error === 'object' && error.stateMayDiffer === false) {
+            runtimeTransitionTarget = previousTarget ?? runtimePreferences;
+          }
+          throw error;
+        } finally {
+          runtimeTransitionBusy = false;
+        }
+        runtimePreferences = to;
+        writeState();
+        autoStartPlayerBrowserForPreferences(to, 'runtime-settings-auto-start');
+        if (resumePlayback && !browser) void startBrowser('runtime-settings-restart');
+      },
+      reconcile: () => reconcileRuntimeToSaved(),
+    },
+  };
+
+  runtimeSupervisor = new supervisorModule.RuntimeSupervisor({
+    settings: {
+      async start() {
+        if (!localSettingsServer) {
+          localSettingsServer = settingsModule.createLocalSettingsServer(localSettingsOptions, { host: '127.0.0.1', port: localSettingsPort });
+        }
+        if (!localSettingsServer.listening) await new Promise((resolve, reject) => {
+          localSettingsServer.once('listening', resolve);
+          localSettingsServer.once('error', reject);
         });
-      });
-      request.on('timeout', () => request.destroy(new Error('Health probe timeout')));
-      request.on('error', reject);
-    })
-    : await (async () => {
-      const response = await fetch(healthTarget.url, { signal: AbortSignal.timeout(2500) });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      return response.json();
-    })();
-  if (!data.ok || data.service !== healthService) throw new Error('unexpected health payload');
+      },
+      async probe() {
+        const response = await fetch(`http://127.0.0.1:${localSettingsPort}/api/health`, { signal: AbortSignal.timeout(2500) });
+        if (!response.ok) throw new Error(`Local settings health returned HTTP ${response.status}`);
+        return response.json();
+      },
+      async stop() {
+        if (localSettingsServer?.listening) await new Promise((resolve, reject) => localSettingsServer.close((error) => error ? reject(error) : resolve()));
+        localSettingsServer = null;
+        if (localSettingsDb) { localSettingsDb.close(); localSettingsDb = null; }
+      },
+    },
+    spawn: { async start(role, options) {
+      const plan = runtimeChildPlan(role, options.network);
+      return plan.spawner.start(role, plan.options);
+    } },
+    health: { check: (role, _child, options) => checkRuntimeServiceHealth(role, options) },
+    tls: { verify: async (configuration) => verifyRuntimeManagerTls(configuration) },
+    restartDelayMs: watchdogConfig.serverBackoffInitialMs,
+    readinessTimeoutMs: watchdogConfig.serverStartupGraceMs,
+    readinessIntervalMs: 250,
+  });
+  if (!fs.existsSync(runtimePreferencesFile)) preferenceModule.writeRuntimePreferences(runtimePreferencesFile, runtimePreferences);
+  await releaseSurvivingPlayerHost();
+  if (fs.existsSync(runtimeTransitionMarker)) {
+    try {
+      await reconcileRuntimeToSaved();
+      fs.rmSync(runtimeTransitionMarker, { force: true });
+    } catch (error) {
+      writeLog('ERROR', 'runtime startup reconciliation failed; settings remain locked until recovery succeeds', { message: error.message });
+    }
+  } else {
+    let managerRetirementFailed = false;
+    if (runtimePreferences.managerEnabled) {
+      try { await startManagedManager(runtimePreferences.lanEnabled ? 'integrated-lan' : 'loopback', 'startup'); }
+      catch (error) { writeLog('ERROR', 'Manager runtime startup failed; local settings remain available', { message: error.message }); }
+    } else {
+      try { await retirePreviousManagerForDisabledPreference('startup'); }
+      catch (error) {
+        managerRetirementFailed = true;
+        writeLog('CRITICAL', 'previously owned Manager could not be proven stopped; Player startup is blocked until reconciliation succeeds', { message: error.message });
+        // Keep the transition marker so local settings report uncertain state and
+        // require an explicit reconcile before any further runtime change.
+        try { fs.writeFileSync(runtimeTransitionMarker, 'pending\n', { encoding: 'utf8', flag: 'wx', mode: 0o600 }); } catch { /* already pending */ }
+      }
+    }
+    if (runtimePreferences.playerEnabled && !managerRetirementFailed) {
+      try { await startManagedPlayer(runtimePreferences.lanEnabled ? 'integrated-lan' : 'loopback'); }
+      catch (error) { writeLog('ERROR', 'Player Host runtime startup failed; local settings remain available', { message: error.message }); }
+    }
+    try { await executeRuntimeAutostart(runtimePreferences.autoStartEnabled); }
+    catch (error) { writeLog('WARN', 'stored automatic startup setting could not be verified', { message: error.message }); }
+  }
+  await runtimeSupervisor.startSettings();
+  await runtimeSupervisor.probeSettings();
+  writeLog('INFO', 'local runtime settings service started', { host: '127.0.0.1', port: localSettingsPort });
 }
 
 async function evaluatePage(webSocketDebuggerUrl) {
@@ -1187,8 +1871,24 @@ async function checkBrowserHealth() {
 
 async function superviseServer() {
   if (!server || shuttingDown) return;
+  // A settings transition owns the runtime until it settles; acting on the
+  // half-applied state would restart processes the transition just stopped.
+  if (runtimeTransitionBusy) return;
+  if (runtimeSettingsEnabled && !runtimePreferences?.managerEnabled) return;
   try {
-    await checkServerHealth();
+    if (runtimeSettingsEnabled && server.runtimeManaged) {
+      const runtimeHealth = await runtimeSupervisor.health('manager');
+      if (runtimeHealth.pid) server = { ...server, pid: runtimeHealth.pid };
+      if (runtimeHealth.state === 'starting' || runtimeHealth.state === 'restarting' || runtimeHealth.state === 'stopping') {
+        writeState();
+        return;
+      }
+      if (!runtimeHealth.healthy) throw runtimeHealth.lastError || new Error('Manager runtime health check failed');
+    } else if (runtimeSettingsEnabled && server.adopted) {
+      await checkRuntimeServiceHealth('manager', { network: runtimePreferences.lanEnabled ? 'integrated-lan' : 'loopback' });
+    } else {
+      await checkServerHealth();
+    }
     lastServerHealthyAt = new Date().toISOString();
     serverHealthMisses = 0;
     if (!serverHealthySince) serverHealthySince = Date.now();
@@ -1198,7 +1898,7 @@ async function superviseServer() {
       writeLog('INFO', 'current server instance recorded', { serverPid: server?.pid, serverInstanceId: instanceId });
       writeState();
     }
-    if (role === 'player-host' && playerAutoStart && !playerStartupState.attempted) {
+    if (!runtimeSettingsEnabled && role === 'player-host' && playerAutoStart && !playerStartupState.attempted) {
       playerStartupState.attempted = true;
       playerDesired = 'running';
       playerDeviceId = null;
@@ -1237,6 +1937,28 @@ async function superviseServer() {
     if (serverHealthMisses >= watchdogConfig.serverHealthFailureThreshold && age >= watchdogConfig.serverStartupGraceMs) {
       await replaceServer('health-check');
     }
+  }
+}
+
+async function superviseRuntimePlayer() {
+  if (!runtimeSettingsEnabled || !runtimeSupervisor || shuttingDown || !runtimePreferences?.playerEnabled ||
+      playerStartBlockedByManagerUncertainty()) return;
+  // Background recovery must not race a settings transition: otherwise it can
+  // restart a Player Host that the transition intentionally stopped.
+  if (runtimeTransitionBusy) return;
+  try {
+    const health = await runtimeSupervisor.health('player');
+    playerHostPid = health.pid ?? null;
+    if (health.healthy || health.state === 'starting' || health.state === 'restarting' || health.state === 'stopping') {
+      writeState();
+      return;
+    }
+    await runtimeSupervisor.stop('player');
+    await startManagedPlayer(runtimePreferences.lanEnabled ? 'integrated-lan' : 'loopback');
+  } catch (error) {
+    playerHostPid = null;
+    writeLog('WARN', 'Player Host health recovery failed', { message: error.message });
+    writeState();
   }
 }
 
@@ -1299,7 +2021,12 @@ async function shutdown(reason) {
   if (currentServer) currentServer.__watchdogIntentionalStop = true;
   if (currentBrowser) currentBrowser.__watchdogIntentionalStop = true;
   try {
-    await Promise.all([killProcessTree(currentServer), killProcessTree(currentBrowser)]);
+    if (runtimeSettingsEnabled && runtimeSupervisor) {
+      if (currentServer?.adopted) await stopManagedManager();
+      await Promise.all([runtimeSupervisor.shutdown(), killProcessTree(currentBrowser)]);
+    } else {
+      await Promise.all([killProcessTree(currentServer), killProcessTree(currentBrowser)]);
+    }
   } catch (error) {
     writeLog('ERROR', 'child cleanup failed while stopping', { message: error.message });
   }
@@ -1312,12 +2039,24 @@ async function shutdown(reason) {
   setTimeout(() => process.exit(0), 100);
 }
 
-void startServer('startup');
-await adoptPersistedPlayerOnStartup();
+if (runtimeSettingsEnabled) {
+  await initializeRuntimeSettings();
+  await adoptPersistedPlayerOnStartup();
+  autoStartPlayerBrowserForPreferences(runtimePreferences, 'player-only-auto-start');
+} else {
+  void startServer('startup');
+  await adoptPersistedPlayerOnStartup();
+}
 
 const serverTimer = setInterval(() => {
-  if (!server && !serverRestartTimer && !shuttingDown) scheduleServerRestart('missing-process');
+  if ((!runtimeSettingsEnabled || runtimePreferences?.managerEnabled) && !server && !serverRestartTimer && !shuttingDown && !runtimeTransitionBusy) {
+    scheduleServerRestart('missing-process');
+  }
   void superviseServer();
+}, watchdogConfig.healthIntervalMs);
+
+const playerHostTimer = setInterval(() => {
+  void superviseRuntimePlayer();
 }, watchdogConfig.healthIntervalMs);
 
 const browserTimer = setInterval(() => {
@@ -1344,6 +2083,7 @@ process.once('unhandledRejection', (error) => {
 });
 process.once('exit', () => {
   clearInterval(serverTimer);
+  clearInterval(playerHostTimer);
   clearInterval(browserTimer);
   clearInterval(controlTimer);
 });

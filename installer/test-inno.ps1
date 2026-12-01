@@ -346,6 +346,49 @@ try {
     if (-not (Test-ServerHealth -PortNumber $port)) { throw '실행 중 업그레이드 후 서버 상태를 확인하지 못했습니다.' }
     $report.checks.liveBundledNodeUpgradePreservesRuntime = $true
 
+    # Older installs may have a working external Node path recorded in install.json.
+    # Keep it while present for executable-scoped firewall/runtime compatibility,
+    # then verify a later upgrade falls back to the bundled runtime if it is gone.
+    $stopScript = Join-Path $installDir 'ops\stop.ps1'
+    & $stopScript -Quiet
+    Wait-Until -TimeoutSeconds 30 -Description '기존 watchdog 중지' -Condition { -not (Test-ServerHealth -PortNumber $port) }
+    $legacyNodeDirectory = Join-Path $testRoot 'legacy-external-node'
+    New-Item -ItemType Directory -Path $legacyNodeDirectory -Force | Out-Null
+    $legacyNodePath = Join-Path $legacyNodeDirectory 'node.exe'
+    Copy-Item -LiteralPath $installedNode -Destination $legacyNodePath -Force
+    $configPath = Join-Path $installDir 'install.json'
+    $configForLegacyNodeUpgrade = Read-JsonFile -Path $configPath
+    $configForLegacyNodeUpgrade.nodePath = $legacyNodePath
+    [IO.File]::WriteAllText($configPath, ($configForLegacyNodeUpgrade | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
+
+    $legacyNodeUpgradeLog = Join-Path $testRoot 'inno-legacy-external-node-upgrade.log'
+    $legacyNodeUpgradeArguments = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /HEADLESS=1 /DIR="' + $installDir + '" /DATADIR="' + $dataDir + '" /PORT=' + $port + ' /WATCHDOGTASK="' + $taskName + '" /DESKTOPDIR="' + $desktopDir + '" /STARTMENUDIR="' + $startMenuDir + '" /PLAYERPROFILE="' + $profileDir + '" /LOG="' + $legacyNodeUpgradeLog + '"'
+    $legacyNodeUpgrade = Start-Process -FilePath $SetupExe -ArgumentList $legacyNodeUpgradeArguments -Wait -PassThru -WindowStyle Hidden
+    if ($legacyNodeUpgrade.ExitCode -ne 0) { throw "기존 외부 Node 경로가 있는 설치 업그레이드 실패: exit=$($legacyNodeUpgrade.ExitCode), log=$legacyNodeUpgradeLog" }
+    $configAfterLegacyNodeUpgrade = Read-JsonFile -Path $configPath
+    if (-not (Test-PathEqual -Left ([string]$configAfterLegacyNodeUpgrade.nodePath) -Right $legacyNodePath) -or
+        -not (Test-ServerHealth -PortNumber $port)) {
+        throw '사용 가능한 기존 Node 경로를 보존하는 업그레이드 후 Player 서비스 상태가 올바르지 않습니다.'
+    }
+    $report.checks.legacyExternalNodePreservedWhenAvailable = $true
+
+    & $stopScript -Quiet
+    Wait-Until -TimeoutSeconds 30 -Description '외부 Node 사용 watchdog 중지' -Condition { -not (Test-ServerHealth -PortNumber $port) }
+    Remove-Item -LiteralPath $legacyNodePath -Force
+    $missingLegacyNodeUpgradeLog = Join-Path $testRoot 'inno-missing-legacy-node-upgrade.log'
+    $missingLegacyNodeUpgradeArguments = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOSTART=1 /HEADLESS=1 /DIR="' + $installDir + '" /DATADIR="' + $dataDir + '" /PORT=' + $port + ' /WATCHDOGTASK="' + $taskName + '" /DESKTOPDIR="' + $desktopDir + '" /STARTMENUDIR="' + $startMenuDir + '" /PLAYERPROFILE="' + $profileDir + '" /LOG="' + $missingLegacyNodeUpgradeLog + '"'
+    $missingLegacyNodeUpgrade = Start-Process -FilePath $SetupExe -ArgumentList $missingLegacyNodeUpgradeArguments -Wait -PassThru -WindowStyle Hidden
+    if ($missingLegacyNodeUpgrade.ExitCode -ne 0) { throw "기존 Node 실행 파일이 없는 설치 업그레이드 실패: exit=$($missingLegacyNodeUpgrade.ExitCode), log=$missingLegacyNodeUpgradeLog" }
+    $configAfterMissingLegacyNode = Read-JsonFile -Path $configPath
+    if (-not (Test-PathEqual -Left ([string]$configAfterMissingLegacyNode.nodePath) -Right $installedNode)) {
+        throw '기존 Node 실행 파일이 사라진 업그레이드가 설치에 포함된 Node.js로 전환하지 않았습니다.'
+    }
+    $wscriptPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    $watchdogLauncher = Join-Path $installDir 'ops\watchdog-launch.vbs'
+    $null = Start-Process -FilePath $wscriptPath -ArgumentList ('//B //NoLogo "' + $watchdogLauncher + '"') -WindowStyle Hidden
+    Wait-Until -TimeoutSeconds 90 -Description '내장 Node로 watchdog 복원' -Condition { Test-ServerHealth -PortNumber $port }
+    $report.checks.missingLegacyNodeFallsBackToBundledRuntime = $true
+
     $explicitDataDir = Join-Path $testRoot "explicit-data-change"
     $changeLog = Join-Path $testRoot "inno-explicit-data-change.log"
     $configHashBeforeChange = Get-StableFileHash -Path (Join-Path $installDir "install.json")

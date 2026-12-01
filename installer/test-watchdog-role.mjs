@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveWatchdogHealthTarget, resolveWatchdogRole } from './ops/watchdog-role.mjs';
+import { resolveWatchdogHealthTarget, resolveWatchdogRole, verifyRuntimeManagerProcessIdentity } from './ops/watchdog-role.mjs';
 import * as watchdogRole from './ops/watchdog-role.mjs';
 import { readScreenTargetAssignment, writePlayerState, writeScreenTargetAssignment } from './ops/player-state.mjs';
 
@@ -46,7 +46,7 @@ test('non-Player Host watchdog roles ignore stale persisted remote screen assign
   const opsDir = path.join(installDir, 'ops');
   fs.mkdirSync(opsDir, { recursive: true });
   for (const file of [
-    'watchdog.mjs', 'watchdog-role.mjs', 'watchdog-health.mjs', 'admin-startup.mjs',
+    'watchdog.mjs', 'watchdog-role.mjs', 'watchdog-runtime-manager.mjs', 'watchdog-health.mjs', 'admin-startup.mjs',
     'player-state.mjs', 'player-adoption.mjs', 'player-windows.mjs', 'cdp-websocket.mjs',
   ]) {
     fs.copyFileSync(path.join(repoRoot, 'installer', 'ops', file), path.join(opsDir, file));
@@ -137,6 +137,16 @@ test('legacy integrated installs retain the server health and player URL default
     healthPort: 3000,
     playerUrl: 'http://127.0.0.1:3000/player/',
     playerAutoStart: false,
+  });
+});
+
+test('runtime-settings installs route local playback through the separately supervised Player Host', () => {
+  assert.deepEqual(resolveWatchdogRole({
+    role: 'integrated', runtimeSettingsVersion: 1, port: 3000, playerHostPort: 43127,
+    playerUrl: 'http://127.0.0.1:3000/player/',
+  }), {
+    role: 'integrated', serverEntry: 'server.js', healthService: 'gugak-signage', healthPort: 3000,
+    playerUrl: 'http://127.0.0.1:43127/player/', playerAutoStart: false,
   });
 });
 
@@ -243,9 +253,31 @@ test('health target uses TLS only for LAN Manager, even after role changes', (t)
     url: 'http://127.0.0.1:3000/api/health',
   });
   assert.deepEqual(resolveWatchdogHealthTarget({
+    role: 'integrated', mode: 'lan', port: 3443, managerBaseUrl: 'https://manager.internal.test:3443',
+    tlsCertFile: certificate,
+  }), {
+    url: 'https://127.0.0.1:3443/api/health', servername: 'manager.internal.test', caFile: path.resolve(certificate),
+  });
+  assert.deepEqual(resolveWatchdogHealthTarget({
     role: 'player-host', port: 3000, managerUrl: 'https://manager.internal.test', managerCaFile: certificate,
     playerUrl: 'http://127.0.0.1:43127/player/',
   }), { url: 'http://127.0.0.1:43127/api/health' });
+});
+
+test('Player browser auto-start follows the effective preferences, not the install role', () => {
+  const preferences = (managerEnabled, playerEnabled) => ({ managerEnabled, playerEnabled });
+  // Fresh remote Player-only wizard installs write role 'integrated' with the local
+  // Manager disabled, so the legacy role check alone would never open the signage page.
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, preferences(false, true)), true);
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(undefined, preferences(false, true)), true);
+  // A local Manager owns playback startup through /api/player/launch.
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, preferences(true, true)), false);
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, preferences(true, false)), false);
+  // An explicit install-level opt-out still wins.
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(false, preferences(false, true)), false);
+  // Preferences must be loaded before the decision is made.
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, null), false);
+  assert.equal(watchdogRole.shouldAutoStartPlayerBrowser(true, { managerEnabled: false }), false);
 });
 
 test('role-specific overrides cannot redirect the watchdog to another executable or endpoint', () => {
@@ -259,5 +291,15 @@ test('role-specific overrides cannot redirect the watchdog to another executable
     role: 'player-host', playerUrl: 'https://manager.example.test/player/',
   }), /Player Host URL must use http:\/\/127\.0\.0\.1:43127\/player\//);
   assert.throws(() => resolveWatchdogRole({ role: 'unknown', port: 3000 }), /Invalid install role/);
+});
+
+test('runtime Manager adoption requires the exact bundled Node executable and server entry path', () => {
+  const nodePath = 'C:\\Program Files\\GugakSignage\\runtime\\node.exe';
+  const serverPath = 'C:\\Program Files\\GugakSignage\\dist\\server.js';
+  const valid = { executablePath: nodePath, commandLine: `"${nodePath}" "${serverPath}"` };
+  assert.equal(verifyRuntimeManagerProcessIdentity(valid, { nodePath, serverPath }), true);
+  assert.equal(verifyRuntimeManagerProcessIdentity({ ...valid, executablePath: 'C:\\Windows\\System32\\svchost.exe' }, { nodePath, serverPath }), false);
+  assert.equal(verifyRuntimeManagerProcessIdentity({ ...valid, commandLine: `"${nodePath}" "C:\\Temp\\server.js"` }, { nodePath, serverPath }), false);
+  assert.equal(verifyRuntimeManagerProcessIdentity(null, { nodePath, serverPath }), false);
 });
 
