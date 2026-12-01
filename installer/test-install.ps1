@@ -1025,6 +1025,37 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
     }
     $report.checks.userClosedPlayerStaysStopped = $true
 
+    # #78: Node 실행 경로가 바뀐 업그레이드는 기존 서비스를 중지해야 한다. /NOSTART(=NoStart)는
+    # 새 설치를 시작하지 않는다는 뜻일 뿐, 중지했던 실행 중 서비스를 stopped로 남기면 안 된다.
+    # 실제 업그레이드처럼 이전 Node 경로로 실행 중인 설치를 만든 뒤, 다른 Node 경로로 -NoStart
+    # 업그레이드해 서비스가 stopped로 남지 않는지 확인한다.
+    $noStartRuntimeDir = Join-Path $testRoot "no-start-old-runtime"
+    New-Item -ItemType Directory -Path $noStartRuntimeDir -Force | Out-Null
+    $oldNodePath = Join-Path $noStartRuntimeDir "node.exe"
+    Copy-Item -LiteralPath $nodePath -Destination $oldNodePath -Force
+    & (Join-Path $installDir "ops\stop.ps1") -Quiet
+    Wait-Until -TimeoutSeconds 25 -Description "/NOSTART 회귀 준비: 서비스 중지" -Condition { -not (Test-ServerHealth -PortNumber $port) }
+    & $installScript -SourceDir $repoRoot -InstallDir $installDir -NodePath $oldNodePath -NoStart 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "/NOSTART 회귀 준비: 이전 Node 경로 구성이 실패했습니다." }
+    Start-Process -FilePath (Join-Path $env:SystemRoot "System32\wscript.exe") -ArgumentList @("//B", "//NoLogo", (Join-Path $installDir "ops\watchdog-launch.vbs")) -WindowStyle Hidden
+    Wait-Until -TimeoutSeconds 90 -Description "/NOSTART 회귀 준비: 이전 Node 경로 서비스 시작" -Condition {
+        $current = Read-WatchdogState -StatePath $statePath
+        return ($current.serverPid -and (Test-OwnedProcess -ProcessId ([int]$current.serverPid)) -and (Test-ServerHealth -PortNumber $port))
+    }
+    $serverPidBeforeNoStartUpgrade = [int](Read-WatchdogState -StatePath $statePath).serverPid
+    & $installScript -SourceDir $repoRoot -InstallDir $installDir -NodePath $nodePath -NoStart 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "실행 중 /NOSTART 업그레이드가 실패했습니다." }
+    Wait-Until -TimeoutSeconds 90 -Description "/NOSTART 업그레이드 후 서버 복원" -Condition {
+        $current = Read-WatchdogState -StatePath $statePath
+        return ($current.serverPid -and [int]$current.serverPid -ne $serverPidBeforeNoStartUpgrade -and
+            (Test-OwnedProcess -ProcessId ([int]$current.serverPid)) -and (Test-ServerHealth -PortNumber $port))
+    }
+    $noStartUpgradedConfig = Read-JsonFile -Path (Join-Path $installDir "install.json")
+    if (-not (Test-PathEqual -Left ([string]$noStartUpgradedConfig.nodePath) -Right $nodePath)) {
+        throw "/NOSTART 업그레이드가 요청한 Node 경로를 기록하지 않았습니다."
+    }
+    $report.checks.noStartUpgradeRestoresRunningService = $true
+
     $configBeforeUpgrade = Read-JsonFile -Path (Join-Path $installDir "install.json")
     $databasePath = Join-Path $dataDir "signage.sqlite"
     $shortcutPathsBefore = @($configBeforeUpgrade.shortcuts)
