@@ -309,9 +309,13 @@ try {
     }
     $report.checks.testAdminPasswordLogin = $true
     $statePath = Join-Path $dataDir "logs\watchdog-state.json"
-    Wait-Until -TimeoutSeconds 30 -Description "EXE 설치 watchdog 상태" -Condition { Test-Path -LiteralPath $statePath }
+    $playerStatePath = Join-Path $dataDir "control\player-state.json"
+    Wait-Until -TimeoutSeconds 30 -Description "EXE 설치 watchdog 및 Player 초기 상태" -Condition {
+        (Test-Path -LiteralPath $statePath -PathType Leaf) -and
+            (Test-Path -LiteralPath $playerStatePath -PathType Leaf)
+    }
     $state = Read-JsonFile -Path $statePath
-    $initialPlayerState = Read-JsonFile -Path (Join-Path $dataDir "control\player-state.json")
+    $initialPlayerState = Read-JsonFile -Path $playerStatePath
     if ($state.browserPid -or $initialPlayerState.running -or $initialPlayerState.desired -ne "stopped") {
         throw "EXE 자동 실행이 관리자 요청 없이 재생기를 시작했습니다."
     }
