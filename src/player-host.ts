@@ -127,9 +127,12 @@ export function createPlayerHostApp(options: PlayerHostOptions) {
             res.status(502).json({ error: 'Invalid Manager registration response' }); return;
           }
           if (receivedToken !== persistedRegistrationToken) await options.credentialStore.writeToken(receivedToken);
-          await reportNativeMonitors();
-          await refreshScreenTargets(receivedToken);
           const { token: _secret, ...rendererBody } = data;
+          // Post-registration follow-ups must never delay the pairing response,
+          // and the two chores stay independent so a stalled monitor report
+          // cannot block the screen-target assignment refresh.
+          void Promise.resolve(reportNativeMonitors()).catch(() => {});
+          void Promise.resolve(refreshScreenTargets(receivedToken)).catch(() => {});
           res.json(rendererBody);
           return;
         }
@@ -277,9 +280,15 @@ export function createPlayerHostApp(options: PlayerHostOptions) {
         } catch {
           return { status: 503, body: JSON.stringify({ error: 'Player credential storage is unavailable' }), json: true };
         }
-        await reportNativeMonitors();
-        await refreshScreenTargets(acceptedToken);
+        // Respond as soon as the accepted token is persisted. Native monitor
+        // reporting and screen-target refresh are follow-up chores: awaiting them
+        // here left the renderer waiting on the pairing screen while the Manager
+        // had already accepted the registration (issue #72 CI pairing timeouts).
+        // The two chores are independent so a stalled monitor report cannot block
+        // the screen-target assignment refresh.
         const { token: _secret, ...rendererBody } = data;
+        void Promise.resolve(reportNativeMonitors()).catch(() => {});
+        void Promise.resolve(refreshScreenTargets(acceptedToken)).catch(() => {});
         return { status: upstream.status, body: JSON.stringify(rendererBody), json: true };
       }).catch(() => ({ status: 503, body: JSON.stringify({ error: 'Player identity or credential storage is unavailable' }), json: true }));
       registrationsInFlight.set(key, registration);
@@ -316,7 +325,12 @@ export function createPlayerHostApp(options: PlayerHostOptions) {
   app.get('/api/player/manifest', (req, res) => { void proxy(req, res, '/api/player/manifest', true); });
   app.post('/api/player/heartbeat', (req, res) => {
     res.once('finish', () => {
-      if (res.statusCode >= 200 && res.statusCode < 300) void reportNativeMonitors().then(() => refreshScreenTargets());
+      // The follow-ups stay independent: a stalled monitor report (shared
+      // monitorReportInFlight) must not block the screen-target refresh.
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        void Promise.resolve(reportNativeMonitors()).catch(() => {});
+        void Promise.resolve(refreshScreenTargets()).catch(() => {});
+      }
     });
     void proxy(req, res, '/api/player/heartbeat', true, JSON.stringify(req.body ?? {}));
   });

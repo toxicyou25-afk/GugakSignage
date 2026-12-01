@@ -144,3 +144,35 @@ test('rejects Player identity storage on unsupported platforms', async () => {
   const store = createPlayerIdentityStore({ filePath: 'unused', platform: 'linux' });
   await assert.rejects(store.getOrCreateHardwareId(), /Windows/i);
 });
+
+test('bounds stalled DPAPI helper processes instead of hanging pairing operations', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-credentials-timeout-'));
+  const filePath = path.join(directory, 'player-token');
+  const identityPath = path.join(directory, 'player-identity.dpapi');
+  try {
+    const bounded = (): Promise<never> => new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('operation ignored the DPAPI helper bound')), 5_000).unref();
+    });
+    // A 1 ms helper bound cannot be met by a real powershell.exe spawn, so the
+    // operation must fail fast instead of leaving pairing requests hanging.
+    const store = createPlayerCredentialStore({ filePath, dpapiTimeoutMs: 1 });
+    await assert.rejects(Promise.race([store.writeToken('0123456789abcdef'.repeat(4)), bounded()]), /Windows DPAPI/);
+    const identityStore = createPlayerIdentityStore({ filePath: identityPath, dpapiTimeoutMs: 1 });
+    await assert.rejects(Promise.race([identityStore.getOrCreateHardwareId(), bounded()]), /Windows DPAPI/);
+    // Operations still succeed with the default bound on a healthy helper.
+    const healthy = createPlayerCredentialStore({ filePath });
+    await healthy.writeToken('0123456789abcdef'.repeat(4));
+    assert.equal(await healthy.readToken(), '0123456789abcdef'.repeat(4));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('rejects invalid DPAPI helper timeout configuration', async () => {
+  for (const dpapiTimeoutMs of [0, -5, 1.5]) {
+    assert.throws(() => createPlayerCredentialStore({ filePath: 'unused', dpapiTimeoutMs }), /positive integer/);
+    assert.throws(() => createPlayerIdentityStore({ filePath: 'unused', dpapiTimeoutMs }), /positive integer/);
+  }
+  assert.doesNotThrow(() => createPlayerCredentialStore({ filePath: 'unused', dpapiTimeoutMs: 500 }));
+  assert.doesNotThrow(() => createPlayerIdentityStore({ filePath: 'unused', dpapiTimeoutMs: 500 }));
+});
