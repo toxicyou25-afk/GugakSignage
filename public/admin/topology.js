@@ -292,7 +292,14 @@
       // A directly scanned monitor is bindable only while the Manager confirms
       // that this device is a fresh local host, as the save endpoint requires.
       const confirmedLocalDevice = inventory.devices.find((device) => device.deviceId === localDeviceId);
-      const localBindingConfirmed = Boolean(localMonitorInventory && confirmedLocalDevice?.localHost);
+      // Re-check the server heartbeat rule client-side so an aged inventory
+      // snapshot cannot keep stale direct-scan choices selectable.
+      const heartbeatOnlineMs = Number(inventory.heartbeatOnlineMs) > 0 ? Number(inventory.heartbeatOnlineMs) : 45_000;
+      const localHeartbeatAgeMs = confirmedLocalDevice?.lastSeen ? Date.now() - Date.parse(confirmedLocalDevice.lastSeen) : Number.NaN;
+      const localHeartbeatFresh = Number.isFinite(localHeartbeatAgeMs) &&
+        localHeartbeatAgeMs >= -60_000 && localHeartbeatAgeMs <= heartbeatOnlineMs;
+      const localBindingConfirmed = Boolean(localMonitorInventory && confirmedLocalDevice?.localHost &&
+        localHeartbeatFresh && confirmedLocalDevice.status !== 'offline');
       if (localBindingConfirmed) {
         const index = inventory.devices.findIndex((device) => device.deviceId === localDeviceId);
         inventory.devices[index] = {
@@ -357,7 +364,7 @@
     const identityHint = (monitor) => monitor.identityStatus === 'ambiguous'
       ? ' · 식별 모호 · 번호 확인 후 수동 배정'
       : monitor.identityStatus === 'supplement-qualified' ? ' · 보조 식별자로 구분' : '';
-    const monitorChoices = (device) => device && device.deviceId === inventory.localMonitorDeviceId && device.monitorReport.reported
+    const monitorChoices = (device) => device && device.deviceId === inventory.localMonitorDeviceId && device.status !== 'offline' && device.monitorReport.reported
       ? device.monitorReport.monitors.filter((monitor) => typeof monitor.bindingId === 'string' && /^MONITOR\\/iu.test(monitor.bindingId))
       : device?.status === 'online' && device.monitorReport.reported
       ? device.monitorReport.monitors.filter((monitor) => typeof monitor.bindingId === 'string' && /^MONITOR\\/iu.test(monitor.bindingId))
@@ -587,6 +594,15 @@
     } catch (error) {
       errorToast(error);
     }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !monitorRefreshTimer) return;
+    const view = document.querySelector('#view');
+    if (!view?.querySelector('[data-native-monitors-list]')) return;
+    // A backgrounded editor can keep showing choices from its last poll.
+    // Refetch immediately so the visible state matches the heartbeat rule.
+    refreshNativeMonitors(view);
   });
 
   document.addEventListener('change', (event) => {

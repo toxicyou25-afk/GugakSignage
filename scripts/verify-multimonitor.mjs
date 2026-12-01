@@ -263,36 +263,88 @@ try {
   step('이 PC의 직접 모니터 탐색 결과를 화면 배정에 유지', { deviceId: localDeviceId, bindingId: localFallbackMonitor.bindingId });
   // Reproduce #71: keep the editor open while the local Player's last-seen
   // timestamp expires. A new local scan must not authorize a stale Player.
+  // The fixture is restored in finally so a failing assertion cannot leave a
+  // stale or fake-hardware device behind in the temporary database.
   const staleLocalDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
   const priorHardwareId = staleLocalDb.prepare('SELECT hardware_id FROM devices WHERE id = ?').get(localDeviceId).hardware_id;
   staleLocalDb.prepare('UPDATE devices SET hardware_id = ?, last_seen = ? WHERE id = ?')
     .run(priorHardwareId || 'issue71-local-fixture', new Date(Date.now() - 120_000).toISOString(), localDeviceId);
   staleLocalDb.close();
-  await admin.waitForFunction((deviceId) => {
-    const row = document.querySelector(`[data-site-monitor-device="${CSS.escape(deviceId)}"]`);
-    return row?.classList.contains('is-offline');
-  }, localDeviceId, { timeout: 25_000 });
-  const staleLocalOptions = await admin.locator('.screen-assignment').first().locator('[data-screen-native-monitor] option')
-    .evaluateAll((options) => options.filter((option) => !option.disabled).map((option) => option.value));
-  if (staleLocalOptions.includes(localFallbackMonitor.bindingId)) {
-    throw new Error('오프라인 로컬 Player의 모니터가 저장 가능한 선택지로 표시됩니다.');
+  try {
+    await admin.waitForFunction((deviceId) => {
+      const row = document.querySelector(`[data-site-monitor-device="${CSS.escape(deviceId)}"]`);
+      return row?.classList.contains('is-offline');
+    }, localDeviceId, { timeout: 25_000 });
+    const staleLocalChoices = await admin.locator('.screen-assignment').first().locator('[data-screen-native-monitor] option')
+      .evaluateAll((options) => options.map((option) => ({ value: option.value, disabled: option.disabled })));
+    // While offline the local scan binding must not stay bindable: the
+    // option has to be gone, or disabled when it is a saved binding.
+    if (staleLocalChoices.some((option) => option.value === localFallbackMonitor.bindingId && !option.disabled)) {
+      throw new Error('오프라인 로컬 Player의 모니터가 저장 가능한 선택지로 표시됩니다.');
+    }
+    const restoredLocalDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+    restoredLocalDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(new Date().toISOString(), localDeviceId);
+    restoredLocalDb.close();
+    await admin.waitForFunction((deviceId) => {
+      const row = document.querySelector(`[data-site-monitor-device="${CSS.escape(deviceId)}"]`);
+      return row?.classList.contains('is-online');
+    }, localDeviceId, { timeout: 25_000 });
+    const restoredLocalOptions = await admin.locator('.screen-assignment').first().locator('[data-screen-native-monitor] option')
+      .evaluateAll((options) => options.filter((option) => !option.disabled).map((option) => option.value));
+    if (!restoredLocalOptions.includes(localFallbackMonitor.bindingId)) {
+      throw new Error('로컬 Player 연결 복구 후 모니터 선택지가 복구되지 않았습니다.');
+    }
+  } finally {
+    // Restore the device row on success and failure alike so the remaining
+    // phases and reruns always see the original fresh local Player fixture.
+    const resetLocalDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+    resetLocalDb.prepare('UPDATE devices SET hardware_id = ?, last_seen = ? WHERE id = ?')
+      .run(priorHardwareId, new Date().toISOString(), localDeviceId);
+    resetLocalDb.close();
   }
-  const restoredLocalDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
-  restoredLocalDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(new Date().toISOString(), localDeviceId);
-  restoredLocalDb.close();
-  await admin.waitForFunction((deviceId) => {
-    const row = document.querySelector(`[data-site-monitor-device="${CSS.escape(deviceId)}"]`);
-    return row?.classList.contains('is-online');
-  }, localDeviceId, { timeout: 25_000 });
-  const restoredLocalOptions = await admin.locator('.screen-assignment').first().locator('[data-screen-native-monitor] option')
-    .evaluateAll((options) => options.filter((option) => !option.disabled).map((option) => option.value));
-  if (!restoredLocalOptions.includes(localFallbackMonitor.bindingId)) {
-    throw new Error('로컬 Player 연결 복구 후 모니터 선택지가 복구되지 않았습니다.');
-  }
-  const resetLocalDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
-  resetLocalDb.prepare('UPDATE devices SET hardware_id = ? WHERE id = ?').run(priorHardwareId, localDeviceId);
-  resetLocalDb.close();
   step('로컬 Player 연결 만료와 복구에 따라 모니터 선택지 갱신');
+  // Regression for the #71 review finding: an aged inventory snapshot that
+  // still claims a fresh localHost must not keep direct-scan choices
+  // selectable. The wrapper is armed by the test so the scheduled poll (the
+  // only inventory consumer in this window) renders with the aged payload.
+  await admin.evaluate(() => {
+    const originalFetch = window.fetch.bind(window);
+    window.__gugakAgedSnapshot = false;
+    window.fetch = (input, ...options) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (window.__gugakAgedSnapshot && /\/monitor-inventory$/.test(url)) {
+        window.__gugakAgedSnapshot = false;
+        return originalFetch(input, ...options).then(async (response) => {
+          const payload = await response.json();
+          const agedAt = new Date(Date.now() - 120_000).toISOString();
+          return new Response(JSON.stringify({
+            ...payload,
+            generatedAt: agedAt,
+            devices: payload.devices.map((device) => device.localHost
+              ? { ...device, lastSeen: agedAt, status: 'online' }
+              : device),
+          }), { headers: { 'Content-Type': 'application/json' } });
+        });
+      }
+      return originalFetch(input, ...options);
+    };
+  });
+  await admin.evaluate(() => { window.__gugakAgedSnapshot = true; });
+  await admin.waitForFunction((bindingId) => {
+    const selects = [...document.querySelectorAll('.screen-assignment [data-screen-native-monitor]')];
+    return selects.length > 0 && selects.every((select) =>
+      ![...select.options].some((option) => option.value === bindingId));
+  }, localFallbackMonitor.bindingId, { timeout: 30_000 });
+  await admin.waitForFunction((bindingId) => {
+    const select = document.querySelector('.screen-assignment [data-screen-native-monitor]');
+    return select && [...select.options].some((option) => option.value === bindingId && !option.disabled);
+  }, localFallbackMonitor.bindingId, { timeout: 30_000 });
+  step('오래된 인벤토리 확인은 직접 탐색 선택지를 차단하고 최신 폴링에서 복구');
+  // Keep the local fixture fresh for the later open-editor refresh steps,
+  // which otherwise drift past the heartbeat window during this long run.
+  const agedRestoreDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+  agedRestoreDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(new Date().toISOString(), localDeviceId);
+  agedRestoreDb.close();
   await admin.waitForFunction(() => {
     const status = document.querySelector('[data-native-monitors-status]')?.textContent || '';
     return status !== '보고 정보를 불러오는 중…';
@@ -600,6 +652,11 @@ try {
     body: JSON.stringify({ monitors: remoteMonitors }),
   });
   if (!restoredMonitorResponse.ok) throw new Error(`검증용 Player 상태를 복원하지 못했습니다: ${await restoredMonitorResponse.text()}`);
+  // Refresh the local fixture so the open-editor refresh assertions below
+  // stay inside the heartbeat window like the standalone stale checks do.
+  const openEditorDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+  openEditorDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(new Date().toISOString(), localDeviceId);
+  openEditorDb.close();
   await admin.reload();
   await admin.waitForSelector('.topology-config');
   await admin.waitForFunction((deviceId) =>
@@ -871,6 +928,127 @@ try {
   if (!screenSaveResponse.ok()) {
     throw new Error(`화면 배정 저장 API가 실패했습니다: ${screenSaveResponse.status()} ${JSON.stringify(screenSaveBody)}`);
   }
+  // Deterministic pass for the #71 offline/recovery contract. Pin the direct
+  // scan to a known binding, save it on the fourth screen through the UI,
+  // then expire and recover this PC's heartbeat: the saved option itself
+  // must stay selected-but-disabled while the Player is offline and turn
+  // selectable again once the heartbeat is fresh - the same freshness rule
+  // the save endpoint enforces for local hosts.
+  const savedLocalBindingId = 'MONITOR\\VERIFY-LOCAL-SAVED';
+  const savedLocalMonitor = {
+    stableId: 'VERIFY-LOCAL-SAVED',
+    bindingId: savedLocalBindingId,
+    deviceName: 'DISPLAY1',
+    friendlyName: 'Saved local monitor',
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    resolution: { width: 1920, height: 1080 },
+    orientation: 'landscape',
+    primary: true,
+    attached: true,
+  };
+  const installSavedLocalScan = (monitor) => {
+    const originalFetch = window.fetch.bind(window);
+    window.__gugakSavedLocalMonitor = monitor;
+    window.fetch = (input, ...options) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url === '/api/native-monitors') {
+        return Promise.resolve(new Response(JSON.stringify({
+          supported: true,
+          detectedAt: new Date().toISOString(),
+          monitors: window.__gugakSavedLocalMonitor ? [window.__gugakSavedLocalMonitor] : [],
+          changes: [],
+        }), { headers: { 'Content-Type': 'application/json' } }));
+      }
+      return originalFetch(input, ...options);
+    };
+    // Nudge the periodic refresh so the pinned scan is picked up at once
+    // instead of waiting for the next poll.
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  const savedLocalSaveDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+  savedLocalSaveDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(new Date().toISOString(), deviceValue);
+  savedLocalSaveDb.close();
+  await admin.evaluate(installSavedLocalScan, savedLocalMonitor);
+  await admin.waitForFunction(({ deviceId, bindingId }) => {
+    const option = [...document.querySelectorAll('.screen-assignment [data-screen-device] option')]
+      .find((item) => item.value === deviceId);
+    try { return JSON.parse(option?.dataset.monitors || '[]').some((monitor) => monitor.bindingId === bindingId); }
+    catch { return false; }
+  }, { deviceId: deviceValue, bindingId: savedLocalBindingId }, { timeout: 30_000 });
+  const savedLocalScreen = admin.locator('.screen-assignment').nth(3);
+  await savedLocalScreen.locator('[data-screen-native-monitor]').selectOption(savedLocalBindingId);
+  const savedLocalDisplayId = await savedLocalScreen.getAttribute('data-display-id');
+  if (!savedLocalDisplayId) throw new Error('로컬 직접 탐색 배정을 저장할 화면 ID를 확인할 수 없습니다.');
+  const savedLocalSavePromise = admin.waitForResponse((response) =>
+    response.url().includes(`/api/displays/${encodeURIComponent(savedLocalDisplayId)}`) &&
+    response.request().method() === 'PUT');
+  await savedLocalScreen.locator('[data-topology-action=save-screen]').click();
+  const savedLocalSaveResponse = await savedLocalSavePromise;
+  if (!savedLocalSaveResponse.ok()) {
+    throw new Error(`로컬 직접 탐색 배정 저장이 실패했습니다: ${savedLocalSaveResponse.status()} ${await savedLocalSaveResponse.text()}`);
+  }
+  step('로컬 직접 탐색 배정을 화면 배정에 저장', { deviceId: deviceValue, bindingId: savedLocalBindingId });
+  const localStaleDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+  localStaleDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?')
+    .run(new Date(Date.now() - 120_000).toISOString(), deviceValue);
+  localStaleDb.close();
+  try {
+    await admin.reload();
+    await admin.waitForSelector('.topology-config');
+    await admin.waitForFunction(({ deviceId, bindingId }) => {
+      const row = document.querySelectorAll('.screen-assignment')[3];
+      if (!row || row.querySelector('[data-screen-device]')?.value !== deviceId) return false;
+      const select = row.querySelector('[data-screen-native-monitor]');
+      const saved = [...(select?.options || [])].find((item) => item.value === bindingId);
+      const deviceOption = [...(row.querySelector('[data-screen-device]')?.options || [])]
+        .find((item) => item.value === deviceId);
+      let choices = null;
+      try { choices = JSON.parse(deviceOption?.dataset.monitors || '[]'); } catch { choices = null; }
+      return select?.value === bindingId && saved?.disabled === true &&
+        choices !== null && choices.length === 0 &&
+        row.querySelector('[data-screen-monitor-help]')?.textContent?.includes('오프라인 PC입니다');
+    }, { deviceId: deviceValue, bindingId: savedLocalBindingId }, { timeout: 15_000 });
+    const staleBindingState = await admin.locator('.screen-assignment').nth(3).locator('[data-screen-native-monitor]')
+      .evaluate((select, bindingId) => ({
+        value: select.value,
+        savedOption: [...select.options].filter((option) => option.value === bindingId)
+          .map((option) => ({ disabled: option.disabled, text: option.textContent || '' })),
+        enabledValues: [...select.options].filter((option) => !option.disabled && option.value).map((option) => option.value),
+      }), savedLocalBindingId);
+    const staleLocalRowText = await admin.locator(`[data-site-monitor-device="${deviceValue}"] .site-monitor-state`).innerText();
+    if (staleBindingState.value !== savedLocalBindingId ||
+        staleBindingState.savedOption.length !== 1 || staleBindingState.savedOption[0].disabled !== true ||
+        staleBindingState.enabledValues.length !== 0 || !staleLocalRowText.startsWith('오프라인')) {
+      throw new Error(`오프라인 전환에서 저장된 로컬 직접 탐색 배정이 비활성으로 보존되지 않았습니다: ${JSON.stringify({ staleBindingState, staleLocalRowText })}`);
+    }
+    step('오프라인 로컬 Player의 저장된 직접 탐색 배정은 비활성 보존', {
+      bindingId: savedLocalBindingId, savedOption: staleBindingState.savedOption,
+    });
+  } finally {
+    const localRecoveryDb = new DatabaseSync(path.join(tempDir, 'verify.sqlite'));
+    localRecoveryDb.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(new Date().toISOString(), deviceValue);
+    localRecoveryDb.close();
+  }
+  // Recovery: with a fresh heartbeat the direct scan re-authorizes the saved
+  // binding. Re-pin the scan after the reload so the assertion does not
+  // depend on this machine's live monitor enumeration.
+  await admin.reload();
+  await admin.waitForSelector('.topology-config');
+  await admin.evaluate(installSavedLocalScan, savedLocalMonitor);
+  await admin.waitForFunction(({ deviceId, bindingId }) => {
+    const row = document.querySelectorAll('.screen-assignment')[3];
+    if (!row || row.querySelector('[data-screen-device]')?.value !== deviceId) return false;
+    const select = row.querySelector('[data-screen-native-monitor]');
+    const saved = [...(select?.options || [])].find((item) => item.value === bindingId);
+    const deviceOption = [...(row.querySelector('[data-screen-device]')?.options || [])]
+      .find((item) => item.value === deviceId);
+    let choices = null;
+    try { choices = JSON.parse(deviceOption?.dataset.monitors || '[]'); } catch { choices = null; }
+    return select?.value === bindingId && saved && !saved.disabled &&
+      choices !== null && choices.some((monitor) => monitor.bindingId === bindingId) &&
+      row.querySelector('[data-screen-monitor-help]')?.textContent?.includes('직접 감지한 모니터');
+  }, { deviceId: deviceValue, bindingId: savedLocalBindingId }, { timeout: 30_000 });
+  step('로컬 Player 하트비트 복구 후 저장된 직접 탐색 배정이 다시 활성화', { bindingId: savedLocalBindingId });
   await admin.waitForSelector('.preview-canvas');
   try {
     await admin.waitForFunction((playlistId) =>

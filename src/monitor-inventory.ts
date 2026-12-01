@@ -39,6 +39,8 @@ export interface SiteMonitorDevice {
 export interface SiteMonitorInventory {
   siteId: string;
   generatedAt: string;
+  /** Freshness budget the admin UI must apply to localHost confirmations. */
+  heartbeatOnlineMs: number;
   devices: SiteMonitorDevice[];
 }
 
@@ -80,6 +82,7 @@ export function monitorInventoryForSite(
   return {
     siteId,
     generatedAt,
+    heartbeatOnlineMs,
     devices: devices.map((device) => {
       const report = get<ReportRow>(
         db,
