@@ -3,6 +3,7 @@
 param(
     [string]$SetupExe = "",
     [switch]$KeepTestArtifacts,
+    [switch]$ContinueAfterPlayerFailure,
     [string]$EvidenceDir = ""
 )
 
@@ -334,10 +335,11 @@ try {
     $innoPlayerJson = Join-Path $evidenceDir "player-inno-installed.json"
     $innoPlayerPng = Join-Path $evidenceDir "player-inno-installed.png"
     & $nodePath (Join-Path $PSScriptRoot "verify-browser.mjs") --debug-port $debugPort --expect online --screenshot $innoPlayerPng --output $innoPlayerJson | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "EXE 설치 재생기 확인 실패" }
+    $playerVerificationFailed = $LASTEXITCODE -ne 0
+    if ($playerVerificationFailed -and -not $ContinueAfterPlayerFailure) { throw "EXE 설치 재생기 확인 실패" }
     $report.checks.serverHealthy = $true
-    $report.checks.playerRendering = $true
-    $report.screenshots = @("docs/install/evidence/player-inno-installed.png")
+    $report.checks.playerRendering = -not $playerVerificationFailed
+    if (-not $playerVerificationFailed) { $report.screenshots = @("docs/install/evidence/player-inno-installed.png") }
 
     $runtimeHashBeforeUpgrade = Get-StableFileHash -Path $installedNode
     $liveUpgradeLog = Join-Path $testRoot 'inno-live-runtime-upgrade.log'
@@ -563,6 +565,7 @@ try {
     $report.checks.uninstallRemovedShortcutsAndTask = $true
     $report.checks.uninstallPreservedData = $true
     $report.checks.uninstallPreservedDatabaseRowsUploadsAndEnv = $true
+    if ($playerVerificationFailed) { throw "EXE 설치 재생기 확인 실패; 독립 업그레이드 검증은 완료했습니다." }
     $report.result = "passed"
 } catch {
     $report.result = "failed"

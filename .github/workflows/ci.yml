@@ -293,7 +293,7 @@ jobs:
       - name: Verify Inno Setup install, upgrade, removal, and data preservation
         if: ${{ !cancelled() && steps.installer_build.outcome == 'success' }}
         shell: powershell
-        run: .\installer\test-inno.ps1 -EvidenceDir .\installer\build\ci-inno-evidence
+        run: .\installer\test-inno.ps1 -ContinueAfterPlayerFailure -EvidenceDir .\installer\build\ci-inno-evidence
       - name: Upload installer verification evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
