@@ -36,29 +36,52 @@ const UNPROTECT_SCRIPT = [
   '[Console]::Out.Write([Convert]::ToBase64String($plain))',
 ].join('; ');
 
-function runDpapi(script: string, input: string): Promise<string> {
+// Each credential operation shells out to powershell.exe for DPAPI. On contended
+// machines (CI runners) a helper spawn can stall long past normal startup, which
+// used to leave player pairing requests hanging with no response or retry. Bound
+// every helper so failures surface quickly and the registration can recover.
+const DEFAULT_DPAPI_TIMEOUT_MS = 10_000;
+
+function runDpapi(script: string, input: string, timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
     });
     const output: Buffer[] = [];
-    child.stdout.on('data', (chunk: Buffer) => output.push(chunk));
-    child.once('error', () => reject(new Error('Windows DPAPI operation failed')));
-    child.once('close', (code) => {
-      if (code !== 0) {
-        reject(new Error('Windows DPAPI operation failed'));
-        return;
-      }
+    let timer: NodeJS.Timeout | null = null;
+    let settled = false;
+    const succeed = (): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
       resolve(Buffer.concat(output).toString('utf8').trim());
-    });
+    };
+    const fail = (): void => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      child.kill();
+      reject(new Error('Windows DPAPI operation failed'));
+    };
+    timer = setTimeout(fail, timeoutMs);
+    child.stdout.on('data', (chunk: Buffer) => output.push(chunk));
+    child.once('error', fail);
+    child.once('close', (code) => { if (code === 0) succeed(); else fail(); });
     child.stdin.once('error', () => undefined);
     child.stdin.end(input);
   });
 }
 
-export function createPlayerCredentialStore(options: { filePath: string; platform?: NodeJS.Platform }): PlayerCredentialStore {
+function resolveDpapiTimeout(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_DPAPI_TIMEOUT_MS;
+  if (!Number.isInteger(value) || value <= 0) throw new Error('DPAPI helper timeout must be a positive integer');
+  return value;
+}
+
+export function createPlayerCredentialStore(options: { filePath: string; platform?: NodeJS.Platform; dpapiTimeoutMs?: number }): PlayerCredentialStore {
   const platform = options.platform ?? process.platform;
+  const dpapiTimeoutMs = resolveDpapiTimeout(options.dpapiTimeoutMs);
   const ensureWindows = () => {
     if (platform !== 'win32') throw new Error('Player credential storage requires Windows DPAPI');
   };
@@ -82,7 +105,7 @@ export function createPlayerCredentialStore(options: { filePath: string; platfor
       if (!ciphertext.trim() || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(ciphertext.trim())) {
         throw new Error('Player credential file is corrupt');
       }
-      const plaintext = await runDpapi(UNPROTECT_SCRIPT, ciphertext.trim());
+      const plaintext = await runDpapi(UNPROTECT_SCRIPT, ciphertext.trim(), dpapiTimeoutMs);
       let decoded: string;
       try { decoded = Buffer.from(plaintext, 'base64').toString('utf8'); }
       catch { throw new Error('Player credential file is corrupt'); }
@@ -106,7 +129,7 @@ export function createPlayerCredentialStore(options: { filePath: string; platfor
   async function writeState(state: StoredState): Promise<void> {
       ensureWindows();
       const serializedState = JSON.stringify({ version: 1, ...state });
-      const ciphertext = await runDpapi(PROTECT_SCRIPT, Buffer.from(serializedState, 'utf8').toString('base64'));
+      const ciphertext = await runDpapi(PROTECT_SCRIPT, Buffer.from(serializedState, 'utf8').toString('base64'), dpapiTimeoutMs);
       if (!ciphertext || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(ciphertext)) throw new Error('Windows DPAPI operation failed');
       const directory = path.dirname(options.filePath);
       await mkdir(directory, { recursive: true });
@@ -147,8 +170,9 @@ export function createPlayerCredentialStore(options: { filePath: string; platfor
   };
 }
 
-export function createPlayerIdentityStore(options: { filePath: string; platform?: NodeJS.Platform }): PlayerIdentityStore {
+export function createPlayerIdentityStore(options: { filePath: string; platform?: NodeJS.Platform; dpapiTimeoutMs?: number }): PlayerIdentityStore {
   const platform = options.platform ?? process.platform;
+  const dpapiTimeoutMs = resolveDpapiTimeout(options.dpapiTimeoutMs);
   const ensureWindows = () => {
     if (platform !== 'win32') throw new Error('Player identity storage requires Windows DPAPI');
   };
@@ -159,7 +183,7 @@ export function createPlayerIdentityStore(options: { filePath: string; platform?
       throw new Error('Player identity file is corrupt');
     }
     let plaintext: string;
-    try { plaintext = Buffer.from(await runDpapi(UNPROTECT_SCRIPT, ciphertext), 'base64').toString('utf8'); }
+    try { plaintext = Buffer.from(await runDpapi(UNPROTECT_SCRIPT, ciphertext, dpapiTimeoutMs), 'base64').toString('utf8'); }
     catch { throw new Error('Player identity file could not be decrypted'); }
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(plaintext)) {
       throw new Error('Player identity file is corrupt');
@@ -175,7 +199,7 @@ export function createPlayerIdentityStore(options: { filePath: string; platform?
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
       const hardwareId = randomUUID();
-      const ciphertext = await runDpapi(PROTECT_SCRIPT, Buffer.from(hardwareId, 'utf8').toString('base64'));
+      const ciphertext = await runDpapi(PROTECT_SCRIPT, Buffer.from(hardwareId, 'utf8').toString('base64'), dpapiTimeoutMs);
       if (!ciphertext || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(ciphertext)) {
         throw new Error('Windows DPAPI operation failed');
       }
