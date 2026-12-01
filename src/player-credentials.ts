@@ -42,13 +42,21 @@ const UNPROTECT_SCRIPT = [
 // every helper so failures surface quickly and the registration can recover.
 const DEFAULT_DPAPI_TIMEOUT_MS = 10_000;
 
-// Exclusive `wx` creation is not atomic with writing the payload: a winning
-// process can publish the identity file before its ciphertext is flushed, so a
-// racing loser observes EEXIST (or an empty/partial file) instead of a readable
-// identity. Retry reads for a short bounded window before failing closed.
+// First-create is a cross-process race, not just a publish race: every caller
+// that reads ENOENT wants to mint its own id, and exclusive `wx` does not order
+// them because the plaintext and the DPAPI call both happen before the create. A
+// caller that stalls there can create -- and return -- an identity after another
+// caller already created a different one, leaving two live ids for one machine.
+// A claim file makes exactly one caller the minter; everyone else waits for that
+// published id. The bounded window below covers only a publish whose bytes have
+// not been flushed yet, never one caller waiting on another's generation.
 const DEFAULT_IDENTITY_RACE_DEADLINE_MS = 1_000;
 const DEFAULT_IDENTITY_RACE_BACKOFF_MS = 5;
 const DEFAULT_IDENTITY_RACE_MAX_BACKOFF_MS = 50;
+// A claim's holder is bounded by one DPAPI helper run plus one publish, so a
+// claim older than this belongs to a dead process and must be reclaimed;
+// otherwise a crashed first-create would permanently brick the machine identity.
+const DEFAULT_IDENTITY_CLAIM_STALE_MS = 60_000;
 
 function runDpapi(script: string, input: string, timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -183,15 +191,19 @@ export interface PlayerIdentityStoreOptions {
   platform?: NodeJS.Platform;
   dpapiTimeoutMs?: number;
   /**
-   * Test-only seams used to replay the exclusive-create race deterministically.
+   * Test-only seams used to replay the first-create race deterministically.
    * Production callers must not set this; the defaults below are used otherwise.
    */
   internal?: {
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
     writeFileExclusive?: (filePath: string, data: string) => Promise<void>;
+    claimPath?: string;
   };
 }
+
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const HARDWARE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function createPlayerIdentityStore(options: PlayerIdentityStoreOptions): PlayerIdentityStore {
   const platform = options.platform ?? process.platform;
@@ -200,39 +212,48 @@ export function createPlayerIdentityStore(options: PlayerIdentityStoreOptions): 
   const sleep = options.internal?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const writeFileExclusive = options.internal?.writeFileExclusive ??
     ((filePath: string, data: string) => writeFile(filePath, data, { encoding: 'utf8', flag: 'wx', mode: 0o600 }));
+  const claimPath = options.internal?.claimPath ?? `${options.filePath}.claim`;
+  const directory = path.dirname(options.filePath);
   const ensureWindows = () => {
     if (platform !== 'win32') throw new Error('Player identity storage requires Windows DPAPI');
   };
 
-  async function readExisting(): Promise<string> {
-    const ciphertext = (await readFile(options.filePath, 'utf8')).trim();
-    if (!ciphertext || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(ciphertext)) {
-      throw new Error('Player identity file is corrupt');
+  // A claim is only believable while its creator is still working. Its creator is
+  // bounded by one DPAPI helper run plus one publish, so a claim older than a
+  // small multiple of that bound belongs to a dead process and may be reclaimed.
+  // Without this a crashed first-create would permanently brick the identity.
+  const claimStaleMs = Math.max(dpapiTimeoutMs * 3, DEFAULT_IDENTITY_CLAIM_STALE_MS);
+
+  async function readPublishedHardwareIdOnce(): Promise<string | null> {
+    let ciphertext: string;
+    try { ciphertext = await readFile(options.filePath, 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
     }
+    const trimmed = ciphertext.trim();
+    if (!trimmed || !BASE64_PATTERN.test(trimmed)) throw new Error('Player identity file is corrupt');
     let plaintext: string;
-    try { plaintext = Buffer.from(await runDpapi(UNPROTECT_SCRIPT, ciphertext, dpapiTimeoutMs), 'base64').toString('utf8'); }
+    try { plaintext = Buffer.from(await runDpapi(UNPROTECT_SCRIPT, trimmed, dpapiTimeoutMs), 'base64').toString('utf8'); }
     catch { throw new Error('Player identity file could not be decrypted'); }
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(plaintext)) {
-      throw new Error('Player identity file is corrupt');
-    }
+    if (!HARDWARE_ID_PATTERN.test(plaintext)) throw new Error('Player identity file is corrupt');
     return plaintext;
   }
 
-  // Transient read failures are expected while a winning writer is still
-  // flushing its ciphertext: the file may be empty, truncated, or not yet
-  // decryptable. Anything else, or any failure past the deadline, is fatal.
-  const isRaceRecoverable = (error: unknown): boolean =>
+  // Exclusive `wx` creation publishes the directory entry before the ciphertext is
+  // flushed, so a caller can legitimately observe an empty or half-written file.
+  // Those specific failures are retried inside a short bounded window; anything
+  // else, or any failure past the deadline, fails closed.
+  const isUnflushedPublish = (error: unknown): boolean =>
     error instanceof Error && /corrupt|could not be decrypted/i.test(error.message);
 
-  async function readExistingWithinRaceWindow(): Promise<string | null> {
+  async function readPublishedWithinRaceWindow(): Promise<string | null> {
     const deadline = now() + DEFAULT_IDENTITY_RACE_DEADLINE_MS;
     let attempt = 0;
     for (;;) {
-      try {
-        return await readExisting();
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        if (!isRaceRecoverable(error)) throw error;
+      try { return await readPublishedHardwareIdOnce(); }
+      catch (error) {
+        if (!isUnflushedPublish(error)) throw error;
         const remaining = deadline - now();
         if (remaining <= 0) throw error;
         const backoff = Math.min(DEFAULT_IDENTITY_RACE_BACKOFF_MS * 2 ** attempt, DEFAULT_IDENTITY_RACE_MAX_BACKOFF_MS);
@@ -242,29 +263,140 @@ export function createPlayerIdentityStore(options: PlayerIdentityStoreOptions): 
     }
   }
 
+  type Claim = { owner: string; claimedAt: number };
+
+  async function readClaim(): Promise<Claim | null> {
+    let raw: string;
+    try { raw = await readFile(claimPath, 'utf8'); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+    const [owner, timestamp] = raw.split('\n');
+    const claimedAt = Number(timestamp);
+    // A record we cannot age must never be stolen: treat it as a live claim of
+    // unknown owner so only the stale timeout can ever release it.
+    if (!owner || !Number.isFinite(claimedAt)) return { owner: '', claimedAt: now() };
+    return { owner, claimedAt };
+  }
+
+  async function tryClaim(): Promise<string | null> {
+    await mkdir(directory, { recursive: true });
+    const owner = randomUUID();
+    try {
+      await writeFile(claimPath, `${owner}\n${now()}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      return owner;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
+      throw error;
+    }
+  }
+
+  // Only the owner may clear the claim: a former owner that was superseded after a
+  // stale takeover must not delete the claim of the process now holding it.
+  async function releaseClaim(owner: string): Promise<void> {
+    try {
+      const claim = await readClaim();
+      if (claim === null || claim.owner !== owner) return;
+      await rm(claimPath, { force: true });
+    } catch { /* a claim we cannot clear is reclaimed once it goes stale */ }
+  }
+
+  async function reclaimStaleClaim(): Promise<void> {
+    const claim = await readClaim();
+    if (claim === null) return;
+    if (now() - claim.claimedAt < claimStaleMs) return;
+    // Racing reclaimers may both unlink here; `force` makes the loser a no-op and
+    // the following exclusive claim creation resolves the winner.
+    await rm(claimPath, { force: true });
+  }
+
+  /**
+   * Adopt the identity published by whichever process holds first-create. A
+   * caller that cannot claim never mints a competing id, so it can only ever
+   * return the one persisted identity. `null` means the claim is gone (holder
+   * released or was reclaimed) and the caller should re-evaluate from scratch.
+   */
+  async function waitForClaimOwnerPublish(): Promise<string | null> {
+    let attempt = 0;
+    for (;;) {
+      try {
+        const published = await readPublishedWithinRaceWindow();
+        if (published !== null) return published;
+      } catch (error) {
+        if (!isUnflushedPublish(error)) throw error;
+      }
+      const claim = await readClaim();
+      if (claim === null) return null;
+      if (now() - claim.claimedAt >= claimStaleMs) { await reclaimStaleClaim(); return null; }
+      const backoff = Math.min(DEFAULT_IDENTITY_RACE_BACKOFF_MS * 2 ** attempt, DEFAULT_IDENTITY_RACE_MAX_BACKOFF_MS);
+      attempt += 1;
+      await sleep(backoff);
+    }
+  }
+
+  // A readable identity is authoritative. If a caller holds first-create, its
+  // in-progress publish is waited for instead of being misread as corruption; a
+  // corrupt file with no live claim still fails closed immediately.
+  async function readPublishedOrAwaitClaim(): Promise<string | null> {
+    try {
+      return await readPublishedWithinRaceWindow();
+    } catch (error) {
+      if (!isUnflushedPublish(error)) throw error;
+      if (await readClaim() === null) throw error;
+      const adopted = await waitForClaimOwnerPublish();
+      // `undefined` keeps the outer loop running when the claim vanished.
+      return adopted === null ? null : adopted;
+    }
+  }
+
   return {
     async getOrCreateHardwareId() {
       ensureWindows();
-      const existing = await readExistingWithinRaceWindow();
-      if (existing !== null) return existing;
-      const hardwareId = randomUUID();
-      const ciphertext = await runDpapi(PROTECT_SCRIPT, Buffer.from(hardwareId, 'utf8').toString('base64'), dpapiTimeoutMs);
-      if (!ciphertext || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(ciphertext)) {
-        throw new Error('Windows DPAPI operation failed');
+      for (;;) {
+        // A published identity is always authoritative and short-circuits
+        // first-create entirely. An identity that is being written by a caller
+        // holding first-create is awaited, not treated as corruption.
+        const published = await readPublishedOrAwaitClaim();
+        if (published !== null) return published;
+
+        // The file is absent for this caller. Only the claim owner may generate
+        // an id: generating one before claiming is exactly what allowed a delayed
+        // caller to publish a second, divergent id after another had returned.
+        const owner = await tryClaim();
+        if (owner === null) {
+          const adopted = await waitForClaimOwnerPublish();
+          if (adopted !== null) return adopted;
+          continue; // claim vanished or was reclaimed: re-evaluate from scratch
+        }
+
+        try {
+          // The previous owner may have published between the read above and our
+          // claim and only then released it. Its id wins over anything we mint.
+          const persisted = await readPublishedWithinRaceWindow();
+          if (persisted !== null) return persisted;
+
+          const hardwareId = randomUUID();
+          const ciphertext = await runDpapi(PROTECT_SCRIPT, Buffer.from(hardwareId, 'utf8').toString('base64'), dpapiTimeoutMs);
+          if (!ciphertext || !BASE64_PATTERN.test(ciphertext)) throw new Error('Windows DPAPI operation failed');
+          try {
+            // The caller only reports an id once its own ciphertext is fully
+            // written, so a successful caller always names the persisted id.
+            await writeFileExclusive(options.filePath, ciphertext);
+            return hardwareId;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          }
+          // We hold the claim, so a file here was published by an earlier owner
+          // whose claim we reclaimed. That id is already authoritative: adopt it
+          // rather than replacing it, and never regenerate over it.
+          const existing = await readPublishedWithinRaceWindow();
+          if (existing !== null) return existing;
+          throw new Error('Player identity file is corrupt');
+        } finally {
+          await releaseClaim(owner);
+        }
       }
-      const directory = path.dirname(options.filePath);
-      await mkdir(directory, { recursive: true });
-      try {
-        await writeFileExclusive(options.filePath, ciphertext);
-        return hardwareId;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      }
-      // Another process won the exclusive create. Wait for its ciphertext to
-      // become readable rather than treating a not-yet-flushed file as corrupt.
-      const persisted = await readExistingWithinRaceWindow();
-      if (persisted !== null) return persisted;
-      throw new Error('Player identity file is corrupt');
     },
   };
 }

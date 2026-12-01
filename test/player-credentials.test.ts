@@ -239,6 +239,73 @@ test('a caller that loses the exclusive-create race adopts the winner identity',
   }
 });
 
+test('a delayed first-create writer cannot publish a second identity after a competitor already returned', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-delayed-first-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    // Deterministic rendezvous: no wall-clock timing decides who wins.
+    let signalDelayedAtPublish = (): void => {};
+    const delayedAtPublish = new Promise<void>((resolve) => { signalDelayedAtPublish = resolve; });
+    let releaseDelayedPublish = (): void => {};
+    const delayedPublishGate = new Promise<void>((resolve) => { releaseDelayedPublish = resolve; });
+    let signalClaimWaiterSlept = (): void => {};
+    const claimWaiterSlept = new Promise<void>((resolve) => { signalClaimWaiterSlept = resolve; });
+    let releaseClaimWaiterSleep = (): void => {};
+    const claimWaiterSleepGate = new Promise<void>((resolve) => { releaseClaimWaiterSleep = resolve; });
+    let claimWaiterParked = false;
+
+    let publishAttempts = 0;
+    const internal = {
+      // A competitor that publishes while first-create is still unresolved. The
+      // entry is created before its bytes are flushed and then lost, exactly the
+      // publish-then-lost-flush window the review describes. A caller that simply
+      // returns after this call has returned an id that is not on disk.
+      writeFileExclusive: async (target: string, data: string) => {
+        publishAttempts += 1;
+        if (publishAttempts === 1) {
+          signalDelayedAtPublish();
+          await delayedPublishGate;
+          await writeFile(target, data, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+          return;
+        }
+        await writeFile(target, '', 'utf8');
+        await rm(target, { force: true });
+      },
+      // The claim waiter parks here instead of polling, so its next read happens
+      // only after the delayed writer has published.
+      sleep: async () => {
+        if (!claimWaiterParked) { claimWaiterParked = true; signalClaimWaiterSlept(); }
+        await claimWaiterSleepGate;
+      },
+    };
+
+    const delayed = createPlayerIdentityStore({ filePath, internal });
+    const competitor = createPlayerIdentityStore({ filePath, internal });
+
+    // The delayed writer reaches publish first (and owns first-create), then
+    // stalls before its file lands.
+    const delayedRun = delayed.getOrCreateHardwareId();
+    await delayedAtPublish;
+
+    // The competitor starts from the same initial ENOENT and races for the same
+    // file. Either it adopts the claim owner's identity, or (pre-fix) it mints
+    // and returns its own from a publish that never became durable.
+    const competitorRun = competitor.getOrCreateHardwareId();
+    await Promise.race([claimWaiterSlept, competitorRun.then(() => undefined, () => undefined)]);
+
+    releaseDelayedPublish();
+    releaseClaimWaiterSleep();
+
+    const [delayedId, competitorId] = await Promise.all([delayedRun, competitorRun]);
+    // One machine, one persisted identity: both callers must name the same id,
+    // and that id must be the one actually on disk.
+    assert.equal(competitorId, delayedId);
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), delayedId);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('fails closed when a persisted identity stays unreadable past the retry window', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-corrupt-'));
   const filePath = path.join(directory, 'player-identity.dpapi');
