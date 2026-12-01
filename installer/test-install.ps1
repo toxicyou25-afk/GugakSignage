@@ -803,6 +803,29 @@ function Invoke-PlayerCheck {
     return Read-JsonFile -Path $Output
 }
 
+function Get-SafePairingDiagnostic {
+    param($Before, $After, $Preferences, $Watchdog, [bool]$TokenFilePresent, [bool]$IdentityFilePresent)
+    $allowedPlayerStates = @('connected', 'playing', 'offline', 'error', 'idle', 'stopped')
+    $allowedBrowserStates = @('playing', 'cached', 'pairing', 'waiting', 'error', 'unknown')
+    $playerState = if ($null -eq $After) { 'unavailable' } elseif ([string]$After.playerState -in $allowedPlayerStates) { [string]$After.playerState } else { 'other' }
+    $browserState = if ($null -eq $Watchdog) { 'unavailable' } elseif ([string]$Watchdog.lastBrowserStateKind -in $allowedBrowserStates) { [string]$Watchdog.lastBrowserStateKind } else { 'other' }
+    return [ordered]@{
+        managerResponseAvailable = ($null -ne $After)
+        beforePaired = if ($null -ne $Before) { [bool]$Before.paired } else { $null }
+        afterPaired = if ($null -ne $After) { [bool]$After.paired } else { $null }
+        lastSeenChanged = if ($null -ne $Before -and $null -ne $After) { [string]$Before.lastSeen -ne [string]$After.lastSeen } else { $null }
+        lastHeartbeatChanged = if ($null -ne $Before -and $null -ne $After) { [string]$Before.lastHeartbeatAt -ne [string]$After.lastHeartbeatAt } else { $null }
+        playerState = $playerState
+        browserState = $browserState
+        playerHostProcessRecorded = if ($null -ne $Watchdog) { [bool]$Watchdog.playerHostPid } else { $null }
+        managerEnabled = if ($null -ne $Preferences) { [bool]$Preferences.managerEnabled } else { $null }
+        playerEnabled = if ($null -ne $Preferences) { [bool]$Preferences.playerEnabled } else { $null }
+        lanEnabled = if ($null -ne $Preferences) { [bool]$Preferences.lanEnabled } else { $null }
+        tokenFilePresent = $TokenFilePresent
+        identityFilePresent = $IdentityFilePresent
+    }
+}
+
 function Sanitize-Evidence {
     param(
         [string]$Source,
@@ -1377,7 +1400,8 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
     $report.checks.playerOffUntilRequested = $true
 
     $deviceList = ConvertFrom-Json ($adminApiClient.GetStringAsync("http://127.0.0.1:$port/api/devices").GetAwaiter().GetResult())
-    $deviceId = [string](@($deviceList.devices)[0].id)
+    $deviceBeforeLaunch = @($deviceList.devices)[0]
+    $deviceId = [string]$deviceBeforeLaunch.id
     if (-not $deviceId) { throw "관리자 API에서 기기 ID를 얻지 못했습니다." }
     Invoke-AdminPlayerControl -Client $adminApiClient -PortNumber $port -Action launch -DeviceId $deviceId
     Wait-Until -TimeoutSeconds 25 -Description "관리자 요청에 따른 재생기 프로세스" -Condition {
@@ -1392,7 +1416,31 @@ if (parsed.GUGAK_TLS_CERT_FILE !== process.argv[4]) throw new Error("GUGAK_TLS_C
     $report.checks.playerLaunchedFromAdminApi = $true
     $playerOnlinePath = Join-Path $evidenceDir "player-installed.json"
     $playerScreenshot = Join-Path $evidenceDir "player-installed.png"
-    $playerInitial = Invoke-PlayerCheck -Expect "online" -Screenshot $playerScreenshot -Output $playerOnlinePath
+    try {
+        $playerInitial = Invoke-PlayerCheck -Expect "online" -Screenshot $playerScreenshot -Output $playerOnlinePath
+    } catch {
+        $playerCheckFailure = $_
+        try {
+            $after = $null
+            $cancellation = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(5))
+            try {
+                $response = $adminApiClient.GetAsync("http://127.0.0.1:$port/api/devices", $cancellation.Token).GetAwaiter().GetResult()
+                if ($response.IsSuccessStatusCode) {
+                    $afterList = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+                    $after = @($afterList.devices | Where-Object { $_.id -eq $deviceId } | Select-Object -First 1)[0]
+                }
+            } catch { $after = $null } finally { $cancellation.Dispose() }
+            $prefs = $null
+            $watchdog = $null
+            try { $prefs = Read-JsonFile -Path (Join-Path $dataDir 'control\runtime-preferences.json') } catch {}
+            try { $watchdog = Read-WatchdogState -StatePath $statePath } catch {}
+            $diagnostic = Get-SafePairingDiagnostic -Before $deviceBeforeLaunch -After $after -Preferences $prefs -Watchdog $watchdog `
+                -TokenFilePresent (Test-Path -LiteralPath (Join-Path $dataDir 'control\player-token.dpapi') -PathType Leaf) `
+                -IdentityFilePresent (Test-Path -LiteralPath (Join-Path $dataDir 'control\player-identity.dpapi') -PathType Leaf)
+            Write-Host ('[pairing-diagnostic] ' + ($diagnostic | ConvertTo-Json -Compress -Depth 4))
+        } catch { Write-Warning 'Pairing diagnostic unavailable.' }
+        throw $playerCheckFailure
+    }
     $report.checks.browserProcess = $true
     $report.checks.playerRendering = $true
     $report.checks.playerInitialState = $playerInitial.state
