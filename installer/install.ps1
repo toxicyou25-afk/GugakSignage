@@ -159,6 +159,28 @@ function Test-ServiceRestartRequired {
     return $false
 }
 
+function Test-IncumbentServiceRunning {
+    param(
+        $PreviousConfig,
+        [string]$InstallDir
+    )
+    if (-not $PreviousConfig) { return $false }
+    $logDir = [string]$PreviousConfig.logDir
+    $nodePath = [string]$PreviousConfig.nodePath
+    if (-not $logDir -or -not $nodePath) { return $false }
+    $statePath = Join-Path $logDir "watchdog-state.json"
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) { return $false }
+    try { $state = Read-JsonFile -Path $statePath } catch { return $false }
+    $serverEntry = switch ([string]$PreviousConfig.role) {
+        "player-host" { "player-host-main.js" }
+        default { "server.js" }
+    }
+    $watchdog = Get-VerifiedOwnedProcess -ProcessId ([int]$state.watchdogPid) -ExpectedExecutable $nodePath -ExpectedStartTime ([string]$state.watchdogStartedAt) -CommandLineContains @($InstallDir, "watchdog.mjs") -InstallDir $InstallDir
+    if ($watchdog) { return $true }
+    $server = Get-VerifiedOwnedProcess -ProcessId ([int]$state.serverPid) -ExpectedExecutable $nodePath -ExpectedStartTime ([string]$state.serverStartedAt) -CommandLineContains @($InstallDir, "dist\$serverEntry") -InstallDir $InstallDir
+    return [bool]$server
+}
+
 function Test-ManagerTlsCertificate {
     param(
         [Security.Cryptography.X509Certificates.X509Certificate]$Certificate,
@@ -701,7 +723,9 @@ try {
         throw "ConfigureOnly 실행에 필요한 ops\watchdog.mjs가 없습니다."
     }
 
+    $incumbentServiceWasRunning = $false
     if ($serviceRestartRequired) {
+        $incumbentServiceWasRunning = Test-IncumbentServiceRunning -PreviousConfig $previousConfig -InstallDir $InstallDir
         $stopScript = Join-Path $InstallDir "ops\stop.ps1"
         $stopScriptSource = @(
             (Join-Path $PSScriptRoot "ops\stop.ps1"),
@@ -717,6 +741,9 @@ try {
         }
         Write-Step "서비스 역할/모드 전환: 기존 watchdog과 소유 프로세스를 중지 (service restart)"
         & $stopScript -Quiet
+        if ($incumbentServiceWasRunning) {
+            Write-Step "업그레이드 전 실행 중이던 서비스를 설치 후 복원합니다 (-NoStart 보다 우선)"
+        }
         if (-not $NoAutoStart) {
             $staleTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
             if ($staleTask -and (Test-ScheduledTaskOwnedByInstall -Task $staleTask -InstallDir $InstallDir)) {
@@ -962,7 +989,12 @@ try {
     }
 
 
-    if (-not $NoStart) {
+    # /NOSTART(=-NoStart)는 새 설치를 시작하지 않는다는 뜻이다. 업그레이드를 위해
+    # 중지했던 기존 서비스는 설치 후 원래 실행 상태로 복원해야 Manager가 stopped로 남지 않는다 (#78).
+    if (-not $NoStart -or $incumbentServiceWasRunning) {
+        if ($incumbentServiceWasRunning) {
+            Write-Step "실행 중이던 서비스를 다시 시작 (-NoStart 지정과 무관)"
+        }
         if (-not $NoAutoStart) {
             Start-ScheduledTask -TaskName $TaskName
         } else {

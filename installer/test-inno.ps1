@@ -343,8 +343,15 @@ try {
     if ((Get-StableFileHash -Path $installedNode) -ne $runtimeHashBeforeUpgrade) {
         throw '실행 중인 내장 Node 실행 파일이 업그레이드 중 변경되었습니다.'
     }
-    if (-not (Test-ServerHealth -PortNumber $port)) { throw '실행 중 업그레이드 후 서버 상태를 확인하지 못했습니다.' }
+    # #78: /NOSTART=1은 새 설치를 시작하지 않는다는 뜻일 뿐, 업그레이드를 위해 중지한
+    # 실행 중 서비스를 stopped로 남겨서는 안 된다. 설치 직후 서버 health와 실행 프로세스를 확인한다.
+    Wait-Until -TimeoutSeconds 90 -Description "실행 중 업그레이드 후 서버 health" -Condition { Test-ServerHealth -PortNumber $port }
+    $upgradedState = Read-JsonFile -Path $statePath
+    if (-not (Test-OwnedProcess -ProcessId ([int]$upgradedState.serverPid))) {
+        throw '/NOSTART 실행 중 업그레이드가 실행 중이던 서버를 stopped로 남겼습니다 (#78).'
+    }
     $report.checks.liveBundledNodeUpgradePreservesRuntime = $true
+    $report.checks.liveUpgradeNoStartKeepsServiceRunning = $true
 
     $explicitDataDir = Join-Path $testRoot "explicit-data-change"
     $changeLog = Join-Path $testRoot "inno-explicit-data-change.log"
