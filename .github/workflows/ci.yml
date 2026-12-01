@@ -272,6 +272,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw "ISCC.exe is missing: $iscc" }
           [IO.File]::AppendAllText($env:GITHUB_PATH, "$innoRoot`r`n", [Text.UTF8Encoding]::new($false))
       - name: Build installer and verify package licenses
+        id: installer_build
         shell: powershell
         run: .\installer\build-installer.ps1 -SkipInstall
       - name: Verify Unicode shortcut creation
@@ -290,6 +291,7 @@ jobs:
         shell: powershell
         run: .\installer\test-install.ps1 -EvidenceDir .\installer\build\ci-install-evidence
       - name: Verify Inno Setup install, upgrade, removal, and data preservation
+        if: ${{ !cancelled() && steps.installer_build.outcome == 'success' }}
         shell: powershell
         run: .\installer\test-inno.ps1 -EvidenceDir .\installer\build\ci-inno-evidence
       - name: Upload installer verification evidence
