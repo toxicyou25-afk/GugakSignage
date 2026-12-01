@@ -27,8 +27,11 @@ export function playerControlRoutes(db: DB, config: AppConfig): Router {
     }
     const assignments = publishedScreenTargets(db, device);
     // A stale heartbeat must not discard saved local monitor bindings on stop/restart.
-    const screenTargets = device.last_host_local === 1 && assignments.length > 0 && assignments.every((display) => Boolean(display.nativeMonitorId))
-      ? assignments.map((display) => ({ displayId: display.displayId, nativeMonitorId: display.nativeMonitorId! }))
+    const screenTargets = device.last_host_local === 1
+      ? assignments.flatMap(({ displayId, nativeMonitorId }) =>
+        typeof nativeMonitorId === 'string' && /^MONITOR\\/iu.test(nativeMonitorId)
+          ? [{ displayId, nativeMonitorId }]
+          : [])
       : [];
     const result = requestPlayerLaunch(config, device, screenTargets);
     res.status(202).json({
