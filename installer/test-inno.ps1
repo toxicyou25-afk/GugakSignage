@@ -3,6 +3,7 @@
 param(
     [string]$SetupExe = "",
     [switch]$KeepTestArtifacts,
+    [switch]$ContinueAfterPlayerFailure,
     [string]$EvidenceDir = ""
 )
 
@@ -309,9 +310,13 @@ try {
     }
     $report.checks.testAdminPasswordLogin = $true
     $statePath = Join-Path $dataDir "logs\watchdog-state.json"
-    Wait-Until -TimeoutSeconds 30 -Description "EXE 설치 watchdog 상태" -Condition { Test-Path -LiteralPath $statePath }
+    $playerStatePath = Join-Path $dataDir "control\player-state.json"
+    Wait-Until -TimeoutSeconds 30 -Description "EXE 설치 watchdog 및 Player 초기 상태" -Condition {
+        (Test-Path -LiteralPath $statePath -PathType Leaf) -and
+            (Test-Path -LiteralPath $playerStatePath -PathType Leaf)
+    }
     $state = Read-JsonFile -Path $statePath
-    $initialPlayerState = Read-JsonFile -Path (Join-Path $dataDir "control\player-state.json")
+    $initialPlayerState = Read-JsonFile -Path $playerStatePath
     if ($state.browserPid -or $initialPlayerState.running -or $initialPlayerState.desired -ne "stopped") {
         throw "EXE 자동 실행이 관리자 요청 없이 재생기를 시작했습니다."
     }
@@ -330,14 +335,15 @@ try {
     $innoPlayerJson = Join-Path $evidenceDir "player-inno-installed.json"
     $innoPlayerPng = Join-Path $evidenceDir "player-inno-installed.png"
     & $nodePath (Join-Path $PSScriptRoot "verify-browser.mjs") --debug-port $debugPort --expect online --screenshot $innoPlayerPng --output $innoPlayerJson | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "EXE 설치 재생기 확인 실패" }
+    $playerVerificationFailed = $LASTEXITCODE -ne 0
+    if ($playerVerificationFailed -and -not $ContinueAfterPlayerFailure) { throw "EXE 설치 재생기 확인 실패" }
     $report.checks.serverHealthy = $true
-    $report.checks.playerRendering = $true
-    $report.screenshots = @("docs/install/evidence/player-inno-installed.png")
+    $report.checks.playerRendering = -not $playerVerificationFailed
+    if (-not $playerVerificationFailed) { $report.screenshots = @("docs/install/evidence/player-inno-installed.png") }
 
     $runtimeHashBeforeUpgrade = Get-StableFileHash -Path $installedNode
     $liveUpgradeLog = Join-Path $testRoot 'inno-live-runtime-upgrade.log'
-    $liveUpgradeArguments = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOSTART=1 /HEADLESS=1 /DIR="' + $installDir + '" /DATADIR="' + $dataDir + '" /PORT=' + $port + ' /WATCHDOGTASK="' + $taskName + '" /DESKTOPDIR="' + $desktopDir + '" /STARTMENUDIR="' + $startMenuDir + '" /PLAYERPROFILE="' + $profileDir + '" /LOG="' + $liveUpgradeLog + '"'
+    $liveUpgradeArguments = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /HEADLESS=1 /DIR="' + $installDir + '" /DATADIR="' + $dataDir + '" /PORT=' + $port + ' /WATCHDOGTASK="' + $taskName + '" /DESKTOPDIR="' + $desktopDir + '" /STARTMENUDIR="' + $startMenuDir + '" /PLAYERPROFILE="' + $profileDir + '" /LOG="' + $liveUpgradeLog + '"'
     $liveUpgrade = Start-Process -FilePath $SetupExe -ArgumentList $liveUpgradeArguments -Wait -PassThru -WindowStyle Hidden
     if ($liveUpgrade.ExitCode -ne 0) { throw "실행 중인 내장 Node 설치 업그레이드 실패: exit=$($liveUpgrade.ExitCode), log=$liveUpgradeLog" }
     if ((Get-StableFileHash -Path $installedNode) -ne $runtimeHashBeforeUpgrade) {
@@ -559,6 +565,7 @@ try {
     $report.checks.uninstallRemovedShortcutsAndTask = $true
     $report.checks.uninstallPreservedData = $true
     $report.checks.uninstallPreservedDatabaseRowsUploadsAndEnv = $true
+    if ($playerVerificationFailed) { throw "EXE 설치 재생기 확인 실패; 독립 업그레이드 검증은 완료했습니다." }
     $report.result = "passed"
 } catch {
     $report.result = "failed"

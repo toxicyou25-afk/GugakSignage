@@ -1099,8 +1099,12 @@ try {
                 (Join-Path $SourceDir "ops\$opsFile")
             )
         }
-        $source = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+        $source = $candidates | Where-Object {
+            $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) -and
+                -not (Test-PathEqual -Left $_ -Right $destination)
+        } | Select-Object -First 1
         if (-not $source) {
+            if (Test-Path -LiteralPath $destination -PathType Leaf) { continue }
             throw "운영 도구를 찾지 못했습니다: ops\$opsFile. 설치 패키지를 다시 준비하세요."
         }
         Copy-Item -LiteralPath $source -Destination $destination -Force
