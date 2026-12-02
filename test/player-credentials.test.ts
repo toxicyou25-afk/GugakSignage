@@ -176,3 +176,177 @@ test('rejects invalid DPAPI helper timeout configuration', async () => {
   assert.doesNotThrow(() => createPlayerCredentialStore({ filePath: 'unused', dpapiTimeoutMs: 500 }));
   assert.doesNotThrow(() => createPlayerIdentityStore({ filePath: 'unused', dpapiTimeoutMs: 500 }));
 });
+
+test('concurrent callers recover the same persisted identity while a racing writer has not flushed the file', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-race-'));
+  const seedPath = path.join(directory, 'seed.dpapi');
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    const expectedId = await createPlayerIdentityStore({ filePath: seedPath }).getOrCreateHardwareId();
+    const winnerCiphertext = await readFile(seedPath, 'utf8');
+
+    // The winner published the file through the exclusive create but has not
+    // flushed its ciphertext yet, so concurrent readers see an empty file.
+    await writeFile(filePath, '', 'utf8');
+
+    let release: Promise<void> | null = null;
+    const internal = {
+      // The bounded retry sleeps before re-reading; let the winner finish there
+      // so the test never depends on wall-clock timing.
+      sleep: async () => {
+        release ??= writeFile(filePath, winnerCiphertext, 'utf8');
+        await release;
+      },
+    };
+    const first = createPlayerIdentityStore({ filePath, internal });
+    const second = createPlayerIdentityStore({ filePath, internal });
+
+    const [firstId, secondId] = await Promise.all([first.getOrCreateHardwareId(), second.getOrCreateHardwareId()]);
+    assert.equal(firstId, expectedId);
+    assert.equal(secondId, expectedId);
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), expectedId);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a caller that loses the exclusive-create race adopts the winner identity', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-eexist-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    let claimed = false;
+    const internal = {
+      // Reproduce the race: the first writer publishes an empty file before its
+      // ciphertext is flushed, so the other caller gets EEXIST mid-write.
+      writeFileExclusive: async (target: string, data: string) => {
+        if (claimed) {
+          const error = new Error('EEXIST') as NodeJS.ErrnoException;
+          error.code = 'EEXIST';
+          throw error;
+        }
+        claimed = true;
+        await writeFile(target, '', 'utf8');
+        await writeFile(target, data, 'utf8');
+      },
+    };
+    const first = createPlayerIdentityStore({ filePath, internal });
+    const second = createPlayerIdentityStore({ filePath, internal });
+    const [firstId, secondId] = await Promise.all([first.getOrCreateHardwareId(), second.getOrCreateHardwareId()]);
+    assert.equal(firstId, secondId);
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), firstId);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a delayed first-create writer cannot publish a second identity after a competitor already returned', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-delayed-first-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    // Deterministic rendezvous: no wall-clock timing decides who wins.
+    let signalDelayedAtPublish = (): void => {};
+    const delayedAtPublish = new Promise<void>((resolve) => { signalDelayedAtPublish = resolve; });
+    let releaseDelayedPublish = (): void => {};
+    const delayedPublishGate = new Promise<void>((resolve) => { releaseDelayedPublish = resolve; });
+    let signalClaimWaiterSlept = (): void => {};
+    const claimWaiterSlept = new Promise<void>((resolve) => { signalClaimWaiterSlept = resolve; });
+    let releaseClaimWaiterSleep = (): void => {};
+    const claimWaiterSleepGate = new Promise<void>((resolve) => { releaseClaimWaiterSleep = resolve; });
+    let claimWaiterParked = false;
+
+    let publishAttempts = 0;
+    const internal = {
+      // A competitor that publishes while first-create is still unresolved. The
+      // entry is created before its bytes are flushed and then lost, exactly the
+      // publish-then-lost-flush window the review describes. A caller that simply
+      // returns after this call has returned an id that is not on disk.
+      writeFileExclusive: async (target: string, data: string) => {
+        publishAttempts += 1;
+        if (publishAttempts === 1) {
+          signalDelayedAtPublish();
+          await delayedPublishGate;
+          await writeFile(target, data, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+          return;
+        }
+        await writeFile(target, '', 'utf8');
+        await rm(target, { force: true });
+      },
+      // The claim waiter parks here instead of polling, so its next read happens
+      // only after the delayed writer has published. Later sleeps just yield.
+      sleep: async () => {
+        if (!claimWaiterParked) { claimWaiterParked = true; signalClaimWaiterSlept(); }
+        await claimWaiterSleepGate;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      },
+    };
+
+    const delayed = createPlayerIdentityStore({ filePath, internal });
+    const competitor = createPlayerIdentityStore({ filePath, internal });
+
+    // The delayed writer reaches publish first (and owns first-create), then
+    // stalls before its file lands.
+    const delayedRun = delayed.getOrCreateHardwareId();
+    await delayedAtPublish;
+
+    // The competitor starts from the same initial ENOENT and races for the same
+    // file. Either it adopts the claim owner's identity, or (pre-fix) it mints
+    // and returns its own from a publish that never became durable.
+    const competitorRun = competitor.getOrCreateHardwareId();
+    await Promise.race([claimWaiterSlept, competitorRun.then(() => undefined, () => undefined)]);
+
+    releaseDelayedPublish();
+    releaseClaimWaiterSleep();
+
+    const [delayedId, competitorId] = await Promise.all([delayedRun, competitorRun]);
+    // One machine, one persisted identity: both callers must name the same id,
+    // and that id must be the one actually on disk.
+    assert.equal(competitorId, delayedId);
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), delayedId);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('reclaims an empty crash-left claim using its stable file timestamp', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-stale-claim-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  const claimPath = `${filePath}.claim`;
+  try {
+    await writeFile(claimPath, '', { encoding: 'utf8', mode: 0o600 });
+    const createdAt = (await stat(claimPath)).birthtimeMs;
+    assert.ok(createdAt > 0);
+
+    let clock = createdAt + 90_000;
+    const identity = await createPlayerIdentityStore({
+      filePath,
+      platform: 'win32',
+      internal: { now: () => clock, sleep: async (ms) => { clock += ms; } },
+    }).getOrCreateHardwareId();
+
+    assert.match(identity, /^[0-9a-f-]{36}$/i);
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), identity);
+    await assert.rejects(stat(claimPath), { code: 'ENOENT' });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('fails closed when a persisted identity stays unreadable past the retry window', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-corrupt-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  try {
+    await writeFile(filePath, 'not-a-valid-dpapi-blob', 'utf8');
+    // Advance a fake clock through the bounded retry window: the corrupt file
+    // must be rejected, never silently replaced with a fresh identity.
+    let clock = 0;
+    const store = createPlayerIdentityStore({
+      filePath,
+      platform: 'win32',
+      internal: { now: () => clock, sleep: async (ms) => { clock += ms; } },
+    });
+    await assert.rejects(store.getOrCreateHardwareId(), /corrupt/i);
+    assert.equal(await readFile(filePath, 'utf8'), 'not-a-valid-dpapi-blob');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
