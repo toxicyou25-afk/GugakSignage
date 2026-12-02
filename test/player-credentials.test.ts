@@ -307,6 +307,30 @@ test('a delayed first-create writer cannot publish a second identity after a com
   }
 });
 
+test('reclaims an empty crash-left claim using its stable file timestamp', { skip: process.platform !== 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-stale-claim-'));
+  const filePath = path.join(directory, 'player-identity.dpapi');
+  const claimPath = `${filePath}.claim`;
+  try {
+    await writeFile(claimPath, '', { encoding: 'utf8', mode: 0o600 });
+    const createdAt = (await stat(claimPath)).birthtimeMs;
+    assert.ok(createdAt > 0);
+
+    let clock = createdAt + 90_000;
+    const identity = await createPlayerIdentityStore({
+      filePath,
+      platform: 'win32',
+      internal: { now: () => clock, sleep: async (ms) => { clock += ms; } },
+    }).getOrCreateHardwareId();
+
+    assert.match(identity, /^[0-9a-f-]{36}$/i);
+    assert.equal(await createPlayerIdentityStore({ filePath }).getOrCreateHardwareId(), identity);
+    await assert.rejects(stat(claimPath), { code: 'ENOENT' });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('fails closed when a persisted identity stays unreadable past the retry window', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'player-identity-corrupt-'));
   const filePath = path.join(directory, 'player-identity.dpapi');

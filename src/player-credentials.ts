@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -274,9 +274,21 @@ export function createPlayerIdentityStore(options: PlayerIdentityStoreOptions): 
     }
     const [owner, timestamp] = raw.split('\n');
     const claimedAt = Number(timestamp);
-    // A record we cannot age must never be stolen: treat it as a live claim of
-    // unknown owner so only the stale timeout can ever release it.
-    if (!owner || !Number.isFinite(claimedAt)) return { owner: '', claimedAt: now() };
+    if (!owner || !Number.isFinite(claimedAt)) {
+      // A creator may crash after wx creates the claim directory entry but
+      // before its contents are fully written. Do not reset the age on every
+      // read: use the filesystem's stable creation time to allow eventual
+      // reclamation. If metadata cannot be read, fail closed instead of
+      // treating the malformed claim as fresh forever or stealing it blindly.
+      const metadata = await stat(claimPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!metadata) return null;
+      const createdAt = metadata.birthtimeMs > 0 ? metadata.birthtimeMs : metadata.mtimeMs;
+      if (!Number.isFinite(createdAt)) throw new Error('Player identity claim age is unavailable');
+      return { owner: '', claimedAt: createdAt };
+    }
     return { owner, claimedAt };
   }
 
